@@ -636,6 +636,16 @@ class HomeDashboardAndFlowsTests(unittest.TestCase):
         self.assertEqual(len(app.state["saved"]), 0)
         self.assertEqual([it["tag"] for it in app.items], ["自学"])
 
+    def _emit_trial(self, app):
+        # 每轮由按 5 发起试发，保留真实后台任务，只替换解密与物理发射。
+        with mock.patch.object(miir, "decrypt_pattern", return_value=[9000, 4500, 560]), \
+                mock.patch.object(miir, "transmit") as emit:
+            app.on_key(KEY_CODES["5"], 1)
+            app.job.wait(2)
+            app.poll_job()
+            emit.assert_called_once()
+        self.assertGreater(app.autotest["sent"], 0)
+
     def test_autotest_lock_autosaves_and_exhaustion_enters_fallback(self):
         app = make_bare_app()
         app.device = {"deviceid": 1, "name": "电视"}
@@ -652,12 +662,14 @@ class HomeDashboardAndFlowsTests(unittest.TestCase):
         self.assertEqual(app.autotest["i"], 0)
 
         # 点无响应直到耗尽 -> 进入 autotest_fallback 兜底页
+        self._emit_trial(app)
         app.on_key(KEY_CODES["7"], 1)
         self.assertEqual(app.screen, "autotest_fallback")
 
         # 单码表组点 6 有响应 -> 自动保存到「我的遥控器」
         app.start_autotest()
         with mock.patch.object(app, "open_pair"):
+            self._emit_trial(app)
             app.on_key(KEY_CODES["6"], 1)
         self.assertTrue(app._auto_save_next)
         app.group = g
@@ -733,6 +745,7 @@ class HomeDashboardAndFlowsTests(unittest.TestCase):
         self.assertEqual(app.autotest["cur_key"], "ok")
 
         # 选第 1 个 ok 桶有响应 -> 候选缩为 [c1, c2]，自动切下一个区分键 menu
+        self._emit_trial(app)
         app.on_key(KEY_CODES["6"], 1)
         self.assertEqual(app.autotest["stage"], "refine")
         self.assertEqual(app.autotest["cur_key"], "menu")
@@ -743,11 +756,14 @@ class HomeDashboardAndFlowsTests(unittest.TestCase):
         self.assertEqual(app.autotest["cur_key"], "ok")
 
         # 再进 menu，点 7 无响应切第 2 个 menu 桶，点 6 有响应 -> 精准锁定 c2！
+        self._emit_trial(app)
         app.on_key(KEY_CODES["6"], 1)
+        self._emit_trial(app)
         app.on_key(KEY_CODES["7"], 1)
         self.assertEqual(app.autotest["bucket_idx"], 1)
         picked = []
         app.open_pair = lambda grp, test=True: picked.append(grp["keysetids"][0])
+        self._emit_trial(app)
         app.on_key(KEY_CODES["6"], 1)
         self.assertEqual(picked, ["c2"])
         self.assertTrue(app._auto_save_next)

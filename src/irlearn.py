@@ -726,7 +726,41 @@ def rename_single(old_name, new_name):
     return True
 
 
-def store_override(mid, key_name, timings, frequency=38000):
+# 1.0.0 补录页只有固定英文预设。仅映射意义一致的旧键，避免把「电源」
+# 错派给「关机」，或把「菜单」错派给「主页」。
+_LEGACY_NAMES = {
+    "vol+": ("volume_up", "volume+", "volup", "音量+"),
+    "vol-": ("volume_down", "volume-", "voldown", "音量-"),
+    "source": ("input", "tv_av", "video", "信号源"),
+    "mute": ("muting", "静音"), "back": ("return", "返回"),
+    "power": ("电源",), "ok": ("确定",), "menu": ("菜单",), "home": ("主页",),
+    "up": ("上",), "down": ("下",), "left": ("左",), "right": ("右",),
+}
+
+
+def override_name(by_mid, key_name, names=None):
+    """返回命中的存储键。旧版别名只在当前整张码表中有唯一目标时生效。"""
+    key = str(key_name)
+    if key in by_mid:
+        return key
+    if not by_mid:
+        return None
+    norm = key.strip().lower()
+    available = [str(k).strip().lower() for k in names or ()]
+    hits = [k for k in by_mid if k.strip().lower() == norm]
+    if hits:
+        return hits[0] if len(hits) == 1 and available.count(norm) <= 1 else None
+    if norm not in available:
+        return None
+    for old, aliases in _LEGACY_NAMES.items():
+        if norm in aliases and sum(k == old or k in aliases for k in available) == 1:
+            legacy = [k for k, v in by_mid.items() if k.strip().lower() == old
+                      and isinstance(v, dict) and not v.get("actual")]
+            return legacy[0] if len(legacy) == 1 else None
+    return None
+
+
+def store_override(mid, key_name, timings, frequency=38000, names=None):
     """给在线遥控器（mid）的单个键补录/覆盖原始波形。"""
     clean = _clean_timings(timings)
     if len(clean) < MIN_FRAME:
@@ -734,24 +768,21 @@ def store_override(mid, key_name, timings, frequency=38000):
     db = load_db()
     overrides = db.setdefault("overrides", {})
     by_mid = overrides.setdefault(str(mid), {})
+    previous = override_name(by_mid, key_name, names)
+    if previous is not None and previous != str(key_name):
+        del by_mid[previous]
     by_mid[str(key_name)] = {
         "frequency": int(frequency or 38000),
         "timings": clean,
+        "actual": bool(names),
     }
     save_db(db)
     return str(key_name)
 
 
-def get_override(mid, key_name):
-    by_mid = (load_db().get("overrides") or {}).get(str(mid)) or {}
-    info = by_mid.get(str(key_name))
-    if not info:
-        # 兼容大小写或别名
-        low = str(key_name).lower()
-        for k, v in by_mid.items():
-            if k.lower() == low:
-                info = v
-                break
+def get_override(mid, key_name, names=None):
+    by_mid = list_overrides(mid)
+    info = by_mid.get(override_name(by_mid, key_name, names))
     if isinstance(info, dict) and info.get("timings"):
         return int(info.get("frequency") or 38000), list(info["timings"])
     return None, None
@@ -759,3 +790,14 @@ def get_override(mid, key_name):
 
 def list_overrides(mid):
     return dict((load_db().get("overrides") or {}).get(str(mid)) or {})
+
+
+def restore_override(mid, key_name, names):
+    db = load_db()
+    by_mid = (db.get("overrides") or {}).get(str(mid)) or {}
+    stored = override_name(by_mid, key_name, names)
+    if stored is None:
+        return False
+    del by_mid[stored]
+    save_db(db)
+    return True

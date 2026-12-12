@@ -8,11 +8,14 @@ fi
 cd "$(dirname "$0")/.."
 
 PKG=cp0-ir-master
-VERSION=${VERSION:-1.0.0}
+VERSION=${VERSION:-1.0.1}
 ARCH=${ARCH:-arm64}
-STAGE="build/${PKG}"
-
-rm -rf build
+# 不清空 build，保留旧包、源码归档和演示视频。
+mkdir -p build
+WORK=$(mktemp -d "build/.${PKG}.XXXXXX")
+trap 'rm -rf -- "$WORK"' EXIT
+STAGE="$WORK/root"
+export COPYFILE_DISABLE=1
 mkdir -p "$STAGE/DEBIAN" \
          "$STAGE/usr/bin" \
          "$STAGE/usr/lib/${PKG}" \
@@ -48,7 +51,8 @@ sed -e "s/@PKG@/${PKG}/" -e "s/@VERSION@/${VERSION}/" \
 chmod 644 "$STAGE/DEBIAN/control"
 
 OUT="build/${PKG}_${VERSION}_${ARCH}.deb"
-dpkg-deb --build --root-owner-group "$STAGE" "$OUT" >/dev/null
+dpkg-deb --build --root-owner-group -Zgzip -z9 "$STAGE" "$WORK/package.deb" >/dev/null
+mv -f "$WORK/package.deb" "$OUT"
 echo "built: $OUT  ($(du -h "$OUT" | cut -f1))"
 echo "--- control ---"
 dpkg-deb -f "$OUT" Package Version Architecture Depends

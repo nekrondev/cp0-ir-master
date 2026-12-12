@@ -18,16 +18,24 @@ An all-in-one, framebuffer-native infrared remote and learner for **M5Stack Card
 |---|---|---|
 | ![home](store/shots/01-home.png) | ![my-remotes](store/shots/02-my-remotes.png) | ![pairing](store/shots/03-pairing.png) |
 
-| Split-Hand 3×3 Remote Layout | Quick Single-Key Learning & Override |
-|---|---|
-| ![remote](store/shots/04-remote.png) | ![quick-learn](store/shots/05-quick-learn.png) |
+| 3×3 Remote | Quick Learning | Override or Restore a Key |
+|---|---|---|
+| ![remote](store/shots/04-remote.png) | ![quick-learn](store/shots/05-quick-learn.png) | ![override](store/shots/06-override.png) |
 
 ---
 
-## Key Features (v1.0.0)
+## What's new in v1.0.1
+
+- **Single keys and overrides.** Preview, shortcuts and overrides now replay the correct waveform. Press `R` on a standard online remote, select an actual key with `4/5`, then press `6` to capture. Press `5` to preview and `6` to save. To restore an overridden key, select it and press `8` then `6`. Legacy aliases apply only to unambiguous matches. Stateful AC remotes use complete frames.
+- **Resume learning.** Full-remote learning pauses after seven unsuccessful attempts. Use `4` to resume, `7` to record again or `8` to exit. A failed write keeps the waveform in memory for retry with `6`. Press `R` on a learned remote or its entry in My Remotes to resume at the first missing key.
+- **Verify before saving.** Press `5` to send each test, then `6` for a response or `7` for no response. The verification page lets you change the key with `4`, cycle ambiguous candidates with `Tab` or exit without saving with `8`.
+- **Favorites and offline use.** The list can exceed 24 entries. Save, replace, rename and delete operations update the list after a successful write. Favorites retain a local codebook under `codebooks/` in the data directory. Opening an older favorite imports a usable cached copy. Invalid refreshes preserve usable data.
+- **Controls.** Only a held navigation key accelerates. Volume supports repeat. Confirm, power and save respond once per press. AC encoding and transmission follow input order. The AC panel distinguishes target, sent and failed. Check the appliance for its actual state.
+
+## Key Features
 
 - **2×2 Scene Dashboard**: Consolidates low-frequency recent history into a unified **My Remotes** hub, with instant access via keys `4`–`7` (**My Remotes**, **Smart Pairing**, **Key-ID Match**, **IR Learning**) and `8` for all categories.
-- **Smart Pairing (No Original Remote)**: Manual tap-to-emit pacing (no timed auto-skip mistakes) with step-back undo (`4`). Once power reacts, dynamically picks the highest-information-gain distinguishing keys (OK / Menu / Volume) to prune candidates down to the exact code set across all 13 categories.
+- **Smart Pairing (No Original Remote)**: Manual tap-to-emit pacing (no timed auto-skip mistakes) with step-back undo (`4`). Once power reacts, dynamically picks the highest-information-gain distinguishing keys (OK / Menu / Volume) to narrow the candidate list across 13 categories.
 - **Key-ID Match (Have Original Remote)**: Press your original power button once to scan local cached brands; on a miss, keeps the waveform for a 3-way fallback (Top-5 brands / Pick brand / Hand off to learning). Multi-set matches automatically run 2nd-stage distinguishing-key refinement (or switch to emit-test with key `5` if a key on the original remote is broken).
 - **Lossless IR Learning & Per-Key Override**: Captures raw timings via `/dev/lirc1` MODE2 and replays directly via `/dev/lirc0` PULSE with zero lossy re-encoding:
   - **Record a Single Key**: Test-fire immediately, then save as a one-tap shortcut in My Remotes, **override any single misbehaving key on an existing online/learned remote**, or start a new full remote.
@@ -44,10 +52,10 @@ An all-in-one, framebuffer-native infrared remote and learner for **M5Stack Card
 - **Runtime**: `python3 (>= 3.11)`, `python3-pil`, `python3-numpy`, `luajit`, `v4l-utils`, `openssl`, `fonts-noto-cjk`. Runs as a regular non-root user (`video`/`input` groups).
 
 ```sh
-sudo dpkg -i cp0-ir-master_1.0.0_arm64.deb
-export XDG_RUNTIME_DIR=/run/user/1000
-systemctl --user restart APPLaunch
+sudo dpkg -i cp0-ir-master_1.0.1_arm64.deb
 ```
+
+Exit IR Master before upgrading. Reopen it from APPLaunch and check for `v1.0.1` on the home screen.
 
 Appears in APPLaunch as **IR Master** (independent package `cp0-ir-master` with isolated directories `~/.config/cp0-ir-master/`, `~/.local/share/cp0-ir-master/`, and `~/.cache/cp0-ir-master/`).
 
@@ -56,7 +64,7 @@ Appears in APPLaunch as **IR Master** (independent package `cp0-ir-master` with 
 ```sh
 git clone https://github.com/wl4s5n/cp0-ir-master.git
 cd cp0-ir-master
-VERSION=1.0.0 bash packaging/build_deb.sh
+VERSION=1.0.1 bash packaging/build_deb.sh
 python3 -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
@@ -71,6 +79,7 @@ python3 -m unittest discover -s tests -p 'test_*.py' -v
 | `Enter` | Open / fire single-key shortcut | Emit selected grid key |
 | `U` / `B` / `H` / `K` / `J` | Direct pinyin-initial filter on category & brand screens | Directly emit Up / Down / Left / Right / OK |
 | `N` / `Y` / `I` / `V` | Direct pinyin-initial filter on category & brand screens | Directly emit Back / Custom 1 / 2 / 3 |
+| `R` | Resume the selected learned remote | Override or restore an online key, or resume a learned remote |
 | `Tab` | Switch My Remotes tab / clear filter | Cycle backup code sets in group |
 | `Esc` | Clear search / go back | Go back |
 | `Backspace` | Delete search or rename character | Directly emit IR Back |
@@ -81,7 +90,7 @@ python3 -m unittest discover -s tests -p 'test_*.py' -v
 
 - Derived from @RealOuO's [RealOuO/czirremote](https://github.com/RealOuO/czirremote) (Apache-2.0); see [NOTICE](NOTICE) and [packaging/copyright](packaging/copyright).
 - IRDB protocol knowledge (`miir.py`) referenced from [ysard/mi_remote_database](https://github.com/ysard/mi_remote_database) (AGPL-3.0; **no code copied**). The stateful AC encoder (`kkac.py`) is inherited from `RealOuO/czirremote` (originally ported from [halifox/android_xiaomi_ir_lab](https://github.com/halifox/android_xiaomi_ir_lab) and `libkksdk` notes).
-- **Network & Data**: Connects to Xiaomi IRDB endpoints only when fetching code sets and checks connectivity via port 53 (`223.5.5.5` / `1.1.1.1`); **no personal data is uploaded**. Online code lookups depend on a third-party service and are not guaranteed indefinitely, while cached and locally learned remotes work offline permanently.
+- **Network & Data**: Connects to Xiaomi IRDB endpoints when fetching device categories, brands or code sets and checks connectivity via port 53 (`223.5.5.5` / `1.1.1.1`); **no personal data is uploaded**. Online code lookups depend on a third-party service and are not guaranteed indefinitely, while locally stored code sets and learned remotes work offline.
 - **AC Coverage & Safety**: Stateful AC support varies by manufacturer protocol and may not cover every model or mode; AC checksum Lua scripts run locally in a restricted sandbox (no filesystem/network access, 5-second timeout).
 - **Disclaimer**: Personal open-source project not affiliated with or endorsed by Xiaomi or M5Stack. No third-party IR code tables are bundled or redistributed; codes are fetched on demand by the user's device and cached locally for personal use with your own appliances only.
 - License: [Apache License 2.0](LICENSE)

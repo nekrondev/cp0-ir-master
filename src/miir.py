@@ -102,7 +102,30 @@ def _cache_path(key):
     return os.path.join(CACHE_DIR, safe + ".json")
 
 
-def _http_json(url, cache_key=None, ttl=CACHE_TTL):
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _write_json(path, data):
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", suffix=".json", dir=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def _http_json(url, cache_key=None, ttl=CACHE_TTL, validate=None):
     """带磁盘缓存的 GET；缓存能显著减少重复请求
 
     网络失败的降级顺序（离线也能用）：
@@ -113,16 +136,14 @@ def _http_json(url, cache_key=None, ttl=CACHE_TTL):
     stale = None
     if cache_key:
         path = _cache_path(cache_key)
-        if os.path.exists(path):
+        cached = _read_json(path)
+        if cached is not None and (validate is None or validate(cached)):
             try:
-                with open(path, encoding="utf-8") as f:
-                    cached = json.load(f)
-            except Exception:
-                cached = None
-            if cached is not None:
                 if time.time() - os.path.getmtime(path) < ttl:
                     return cached
-                stale = cached
+            except OSError:
+                pass
+            stale = cached
 
     try:
         req = urllib.request.Request(
@@ -144,25 +165,16 @@ def _http_json(url, cache_key=None, ttl=CACHE_TTL):
             raise OfflineError("码库服务器没响应（网络通但连不上）") from exc
         raise OfflineError("设备没联网，码库读不到") from exc
 
+    if validate is not None and not validate(data):
+        # HTTP 200 也可能是空数据或不可解码的码表，不能覆盖任何旧副本。
+        return stale if stale is not None else {}
     if cache_key and _cacheable_response(data):
-        # 缓存只是加速，写入失败（只读 HOME / 无权限）不能连带把请求也判失败；
-        # 异常响应或空 data 不落盘，避免坏结果钉死 30 天。
-        tmp = None
         try:
-            os.makedirs(CACHE_DIR, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(prefix=".tmp-", suffix=".json", dir=CACHE_DIR)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False)
-            os.replace(tmp, _cache_path(cache_key))
-            tmp = None
+            _write_json(path, data)
         except OSError:
-            pass
-        finally:
-            if tmp and os.path.exists(tmp):
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
+            pass  # 缓存仅用于提速，写入失败不影响本次读取。
+    elif stale is not None:
+        return stale
     return data
 
 
@@ -438,43 +450,128 @@ def _vendor_candidates(matchid):
     return [first] + [v for v in ("mi", "kk", "mx", "yk") if v != first]
 
 
-def _fetch_remote_data(matchid, vendor):
-    j = _http_json(
-        _build_url("/controller/code/1", [("matchid", matchid), ("vendor", vendor)]),
-        "code_%s_%s" % (matchid, vendor),
-    )
-    data = j.get("data")
+def _remote_record(response, matchid, vendor):
+    """把 API 返回的列表或字典统一为 remote() 的结构。"""
+    if not _cacheable_response(response):
+        return None
+    data = response["data"]
     if isinstance(data, list):
-        data = data[0] if data else {}
-    return data or {}
+        data = data[0]
+    if not isinstance(data, dict):
+        return None
+    return {
+        "id": data.get("_id") or matchid, "vendor": vendor,
+        "frequency": data.get("frequency") or 38000,
+        "type": data.get("type"), "secret_key": data.get("seceret_key"),
+        "keys": data.get("key"),
+    }
+
+
+def _usable_remote(data):
+    """普通表抽验电源或一个实际按键。状态表只检查模板与波形，不执行 Lua。"""
+    if not isinstance(data, dict):
+        return False
+    keys = data.get("keys")
+    if not isinstance(keys, dict) or not keys:
+        return False
+    try:
+        if int(data.get("frequency") or 38000) <= 0:
+            return False
+        if str(data.get("type")) == "2" or (keys.get("1002") and (keys.get("1522") or keys.get("1518"))):
+            import kkac
+            fields = kkac.AcConfig(keys).fields_for(1)
+            if not bytes.fromhex(fields.get(1002, "")):
+                return False
+            if fields.get(309):
+                return any(kkac._ints(row) for row in fields[309].split("|"))
+            return bool(kkac._ints(fields.get(301)) and kkac._ints(fields.get(302)))
+        # 与 timing() 一样传入码表自己的密钥。少数码表先存内部字段，跳过无效项。
+        for name in sorted(keys, key=lambda k: k.strip().lower() != "power"):
+            if name.strip().lower() == "repeat_code":
+                continue
+            try:
+                timings = decrypt_pattern(keys[name], data.get("secret_key"))
+                if isinstance(timings, list) and timings and all(int(t) > 0 for t in timings):
+                    return True
+            except Exception:
+                continue
+        return False
+    except Exception:
+        return False
+
+
+def _pin_path(matchid, vendor):
+    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    token = hashlib.sha256(json.dumps([matchid, vendor]).encode()).hexdigest()
+    return os.path.join(base, "cp0-ir-master", "codebooks", token + ".json")
+
+
+def _pinned_remote(matchid, vendor):
+    for v in [vendor] if vendor else _vendor_candidates(matchid):
+        data = _read_json(_pin_path(matchid, v))
+        if _usable_remote(data) and data.get("vendor") == v:
+            return data
+    return None
+
+
+def cached_remote(matchid, vendor=None):
+    """只读离线副本及磁盘缓存，不受 30 天 TTL 限制，绝不发起请求。"""
+    pinned = _pinned_remote(matchid, vendor)
+    if pinned:
+        return pinned
+    for v in [vendor] if vendor else _vendor_candidates(matchid):
+        payload = _read_json(_cache_path("code_%s_%s" % (matchid, v)))
+        data = _remote_record(payload, matchid, v)
+        if _usable_remote(data):
+            return data
+    return None
+
+
+def pin_remote(matchid, vendor=None, data=None):
+    """留存收藏的独立码表。只在新建时返回来源，以便收藏写入失败时撤回。"""
+    if data is None:
+        data = cached_remote(matchid, vendor)
+        if data is None:
+            return None
+    vendor = vendor or data.get("vendor")
+    if _pinned_remote(matchid, vendor):
+        return None
+    if not vendor or not _usable_remote(data):
+        raise ValueError("码表无法验证")
+    _write_json(_pin_path(matchid, vendor), dict(data, vendor=vendor))
+    remote.cache_clear()
+    timing.cache_clear()
+    return vendor
+
+
+def unpin_remote(matchid, vendor=None):
+    """仅在删除或覆盖收藏提交后清理独立副本，普通缓存不动。"""
+    for v in [vendor] if vendor else _vendor_candidates(matchid):
+        try:
+            os.remove(_pin_path(matchid, v))
+        except OSError:
+            continue
+        remote.cache_clear()
+        timing.cache_clear()
 
 
 @functools.lru_cache(maxsize=32)
 def remote(matchid, vendor=None):
-    """取一个型号的全部按键密文：{id, frequency, type, keys{name: cipher}}
-
-    未指定 vendor 时依次尝试 mi/kk/mx/yk，取第一个有按键的；空结果不留在缓存里。
-    """
+    """优先读取已收藏的本地码表，其他型号按 vendor 顺序尝试码库。"""
+    pinned = _pinned_remote(matchid, vendor)
+    if pinned:
+        return pinned
     candidates = [vendor] if vendor else _vendor_candidates(matchid)
-    empty = []
     for v in candidates:
-        data = _fetch_remote_data(matchid, v)
-        keys = data.get("key") or {}
-        if keys:
-            return {
-                "id": data.get("_id") or matchid,
-                "vendor": v,
-                "frequency": data.get("frequency") or 38000,
-                "type": data.get("type"),
-                "secret_key": data.get("seceret_key"),
-                "keys": keys,
-            }
-        empty.append(v)
-        # 空结果会把缓存"钉死"，删掉
-        p = _cache_path("code_%s_%s" % (matchid, v))
-        if os.path.exists(p):
-            os.remove(p)
-    raise LookupError("型号 %s 在 vendor=%s 下都没有按键" % (matchid, ",".join(empty)))
+        response = _http_json(
+            _build_url("/controller/code/1", [("matchid", matchid), ("vendor", v)]),
+            "code_%s_%s" % (matchid, v),
+            validate=lambda j: _usable_remote(_remote_record(j, matchid, v)),
+        )
+        data = _remote_record(response, matchid, v)
+        if data:
+            return data
+    raise LookupError("型号 %s 在 vendor=%s 下都没有按键" % (matchid, ",".join(candidates)))
 
 
 def key_names(matchid, vendor=None):
