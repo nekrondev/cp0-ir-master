@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """遥控器双套交互、固定布局和发送性能回归，不需要真实硬件。"""
+import os as _os
+_os.environ.setdefault("CP0_IR_LANG", "zh")  # these tests assert the Chinese source strings
 import os
 import sys
 import types

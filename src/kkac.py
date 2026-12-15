@@ -30,6 +30,8 @@ import shutil
 import subprocess
 import tempfile
 
+from i18n import tr
+
 # Lua 5.3 位运算符，系统的 lua 5.2 解析不了；与 Java 实现一样跳过这类脚本
 LUA53_BITWISE = re.compile(r"(?<![&])&(?![&])|(?<![|])\|(?![|])|(?<![~=])~(?![=])|>>|<<")
 
@@ -65,7 +67,7 @@ def _int(text, fallback=0):
 def _hex(text):
     raw = str(text).strip()
     if len(raw) % 2:
-        raise ValueError("无效十六进制数据 %r" % raw[:24])
+        raise ValueError(tr("无效十六进制数据 %r") % raw[:24])
     return [int(raw[i:i + 2], 16) for i in range(0, len(raw), 2)]
 
 
@@ -146,7 +148,7 @@ def _lua_binary():
         path = shutil.which(name)
         if path:
             return path
-    raise RuntimeError("未安装 luajit（空调码表的 Lua 校验和需要）")
+    raise RuntimeError(tr("未安装 luajit（空调码表的 Lua 校验和需要）"))
 
 
 def _run_lua(script, values, state, function_id):
@@ -201,7 +203,7 @@ io.write(table.concat(out, ","))
             [lua, wrapper_path], capture_output=True, text=True, timeout=5
         )
     if proc.returncode != 0:
-        raise RuntimeError("Lua 执行失败: %s" % (proc.stderr or "").strip()[:120])
+        raise RuntimeError(tr("Lua 执行失败: %s") % (proc.stderr or "").strip()[:120])
     return [_int(v) & 0xFF for v in proc.stdout.strip().split(",") if v.strip()]
 
 
@@ -304,7 +306,7 @@ def _build_pattern_wave(encoded, symbol_limit, repeat, values):
     records = [_ints(part) for part in str(encoded).split("|") if part.strip()]
     records = [r for r in records if r]
     if not records:
-        raise ValueError("字段 309 没有符号波形")
+        raise ValueError(tr("字段 309 没有符号波形"))
     size = len(records)
     bits = 8 if size > 16 else 4 if size > 4 else 2 if size > 2 else 1
     per_byte = 8 // bits
@@ -314,7 +316,7 @@ def _build_pattern_wave(encoded, symbol_limit, repeat, values):
         for offset in range(per_byte):
             index = ((value << (offset * bits)) & 0xFF) >> (8 - bits)
             if index >= size:
-                raise ValueError("字段 309 缺少符号 %d" % index)
+                raise ValueError(tr("字段 309 缺少符号 %d") % index)
             _append_signed(output, records[index])
             symbols += 1
             if symbol_limit > 0 and symbols >= symbol_limit:
@@ -335,7 +337,7 @@ def _build_wave(fields, values):
     zero = _ints(fields.get(301))
     one = _ints(fields.get(302))
     if not zero or not one:
-        raise ValueError("配置缺少字段 301/302（逻辑波形）")
+        raise ValueError(tr("配置缺少字段 301/302（逻辑波形）"))
     little = str(fields.get(306)) == "1"
     add_trailer = str(fields.get(307)) != "1"
     repeat = max(1, _int(fields.get(1508), 1))
@@ -367,10 +369,10 @@ def _build_wave(fields, values):
 
 def _validate(pattern):
     if not pattern:
-        raise ValueError("空调波形为空")
+        raise ValueError(tr("空调波形为空"))
     for value in pattern:
         if value <= 0:
-            raise ValueError("空调波形包含非正时长")
+            raise ValueError(tr("空调波形包含非正时长"))
 
 
 class AcConfig:
@@ -494,7 +496,7 @@ class AcConfig:
         fields = self.fields_for(function_id)
         template = fields.get(1002)
         if not template:
-            raise ValueError("配置缺少字段 1002（状态模板）")
+            raise ValueError(tr("配置缺少字段 1002（状态模板）"))
         values = _hex(template)
         if values and values[0] == len(values) - 1:   # 去掉长度头
             values = values[1:]

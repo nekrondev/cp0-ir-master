@@ -52,19 +52,39 @@ An all-in-one, framebuffer-native infrared remote and learner for **M5Stack Card
 - **Runtime**: `python3 (>= 3.11)`, `python3-pil`, `python3-numpy`, `luajit`, `v4l-utils`, `openssl`, `fonts-noto-cjk`. Runs as a regular non-root user (`video`/`input` groups).
 
 ```sh
-sudo dpkg -i cp0-ir-master_1.0.1_arm64.deb
+sudo dpkg -i cp0-ir-master_1.0.1+i18n3_arm64.deb
 ```
 
 Exit IR Master before upgrading. Reopen it from APPLaunch and check for `v1.0.1` on the home screen.
 
 Appears in APPLaunch as **IR Master** (independent package `cp0-ir-master` with isolated directories `~/.config/cp0-ir-master/`, `~/.local/share/cp0-ir-master/`, and `~/.cache/cp0-ir-master/`).
 
+### Import Flipper Zero remotes
+
+On **IR Learning** (`7`), press `8` **Import** to open a file browser and pick a Flipper Zero `.ir` file. It becomes a normal entry under **My Remotes**: send, rename and delete work as usual. `Enter` opens a folder or imports a file, `Z`/`C` page, `Esc` goes back. Mounted USB drives are listed on the first page.
+
+- Raw signals and all Flipper protocols: NEC, NECext, NEC42, NEC42ext, Samsung32, RC5, RC5X, RC6, SIRC, SIRC15, SIRC20, Kaseikyo, RCA, Pioneer. Each key keeps its own carrier frequency.
+- The category is guessed from the file and folder names (e.g. `TVs/`, `ACs/`).
+- Limits: 1 MB and 120 keys per file. Signals that cannot be used are skipped and counted.
+
+### Identify a remote with the Flipper database
+
+**Key-ID Match** (`6`) → **Flipper database** finds out which known remotes send the same signals as yours. Aim your remote at the Zero and briefly press any key, then a few more. The list shows how many of your keys each remote contains (`3/3` = all). `Enter` imports the selected one into **My Remotes**. After a missed match, the recorded Power key can be taken over directly.
+
+- The [Flipper-IRDB](https://github.com/Lucaslhm/Flipper-IRDB) collection (CC0, about 9,000 files) is not part of the package. On first use the app downloads it (about 21 MB) and builds an index; after that everything works offline. Without network on the device, copy GitHub's `Flipper-IRDB-main.zip` to the home folder, `~/Downloads` or the top folder of a mounted USB drive. `R` updates the database.
+- Many models share the same codes, so a match means "compatible", not "this exact model". Unusual keys (Input, Netflix) narrow the list fastest.
+- Air conditioners send their whole state with every key press and rarely match.
+
+### Language
+
+The UI follows the system locale: Chinese for any `zh_*` locale, English for everything else. It reads `LC_ALL`, `LC_MESSAGES`, `LANG` and `LANGUAGE`, then `/etc/default/locale` and `/etc/locale.conf` if the launcher passes no locale. Set `CP0_IR_LANG=en` or `CP0_IR_LANG=zh` to override. Saved remotes work in both languages. Translations live in `src/i18n_en.py`.
+
 ### Build & Offline Tests
 
 ```sh
 git clone https://github.com/wl4s5n/cp0-ir-master.git
 cd cp0-ir-master
-VERSION=1.0.1 bash packaging/build_deb.sh
+bash packaging/build_deb.sh
 python3 -m unittest discover -s tests -p 'test_*.py' -v
 ```
 

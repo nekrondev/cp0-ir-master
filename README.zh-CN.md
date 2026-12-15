@@ -57,20 +57,40 @@
 ### 安装 `.deb` 包
 
 ```sh
-sudo dpkg -i cp0-ir-master_1.0.1_arm64.deb
+sudo dpkg -i cp0-ir-master_1.0.1+i18n3_arm64.deb
 ```
 
 升级前请先退出 IR Master。升级完成后重新打开应用，首屏应显示 `v1.0.1`。
 
 安装完成后在 APPLaunch 启动器中显示为 **IR Master**（独立包名 `cp0-ir-master`，独立配置、数据与缓存目录 `~/.config/cp0-ir-master/`、`~/.local/share/cp0-ir-master/`、`~/.cache/cp0-ir-master/`，可与原版共存互不冲突）。
 
+### 导入 Flipper Zero 遥控器
+
+在「红外学习」（`7`）页按 `8`「导入」打开文件浏览器，选择 Flipper Zero 的 `.ir` 文件。导入后出现在「我的遥控器」，可照常发射、改名、删除。`Enter` 打开目录或导入文件，`Z`/`C` 翻页，`Esc` 返回；已挂载的 U 盘列在第一页。
+
+- 支持原始波形和 Flipper 全部协议：NEC、NECext、NEC42、NEC42ext、Samsung32、RC5、RC5X、RC6、SIRC、SIRC15、SIRC20、Kaseikyo、RCA、Pioneer，每个键保留各自的载波频率。
+- 类目按文件名和目录名推断（如 `TVs/`、`ACs/`）。
+- 单个文件最大 1 MB、最多 120 个键，无法使用的信号会跳过并计数。
+
+### 用 Flipper 数据库识别遥控器
+
+「按键识码」（`6`）→「Flipper 数据库」可查出哪些已知遥控器与你的遥控器信号相同。对准 Zero 短按任意键，再多按几个键；列表显示每个遥控器包含其中几个键（`3/3` 为全部包含），按 `Enter` 把选中的导入「我的遥控器」。按键识码未命中时，也可直接带入刚录的电源键。
+
+- [Flipper-IRDB](https://github.com/Lucaslhm/Flipper-IRDB)（CC0，约 9000 个文件）不随安装包提供。首次使用时下载（约 21 MB）并建立索引，之后完全离线。设备没有网络时，可把 GitHub 的 `Flipper-IRDB-main.zip` 放到主目录、`~/Downloads` 或已挂载 U 盘的根目录。按 `R` 更新数据库。
+- 许多型号共用同一套码，命中表示「兼容」，不代表就是该型号。信号源、Netflix 等少见的键最能缩小范围。
+- 空调每次按键都发送完整状态，很少能命中。
+
+### 界面语言
+
+界面跟随系统语言：`zh_*` 显示中文，其他语言显示英文。依次读取 `LC_ALL`、`LC_MESSAGES`、`LANG`、`LANGUAGE`，启动器未传语言时再读 `/etc/default/locale` 与 `/etc/locale.conf`。可用 `CP0_IR_LANG=zh` 或 `CP0_IR_LANG=en` 强制指定。
+
 ### 从源码构建与测试
 
 ```sh
 git clone https://github.com/wl4s5n/cp0-ir-master.git
 cd cp0-ir-master
-VERSION=1.0.1 bash packaging/build_deb.sh
-# -> build/cp0-ir-master_1.0.1_arm64.deb
+bash packaging/build_deb.sh
+# -> build/cp0-ir-master_1.0.1+i18n3_arm64.deb
 ```
 
 离线运行单元测试（无需连接真机）：

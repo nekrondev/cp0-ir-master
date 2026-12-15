@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """红外学习底层回归测试；不需要 GPIO，也不依赖 numpy/Pillow。"""
+import os as _os
+_os.environ.setdefault("CP0_IR_LANG", "zh")  # these tests assert the Chinese source strings
 import os
 import struct
 import sys

@@ -35,6 +35,9 @@ import time
 import urllib.parse
 import urllib.request
 
+import i18n
+from i18n import tr
+
 # ---------------------------------------------------------------- 常量
 SERVER = "https://sg-urc.io.mi.com"
 URL_TOKEN = "0f9dfa001cba164d7bda671649c50abf"
@@ -162,8 +165,8 @@ def _http_json(url, cache_key=None, ttl=CACHE_TTL, validate=None):
             # 离线兜底：旧缓存总比「读取失败」强
             return stale
         if net_ok():
-            raise OfflineError("码库服务器没响应（网络通但连不上）") from exc
-        raise OfflineError("设备没联网，码库读不到") from exc
+            raise OfflineError(tr("码库服务器没响应（网络通但连不上）")) from exc
+        raise OfflineError(tr("设备没联网，码库读不到")) from exc
 
     if validate is not None and not validate(data):
         # HTTP 200 也可能是空数据或不可解码的码表，不能覆盖任何旧副本。
@@ -205,18 +208,18 @@ def _aes_ecb_decrypt(raw, key):
     key_bytes = key if isinstance(key, (bytes, bytearray)) else str(key).encode("utf-8")
     n = len(key_bytes)
     if n not in (16, 24, 32):
-        raise ValueError("AES key 长度必须是 16/24/32 字节，当前 %d" % n)
+        raise ValueError(tr("AES key 长度必须是 16/24/32 字节，当前 %d") % n)
     algo = {16: "aes-128-ecb", 24: "aes-192-ecb", 32: "aes-256-ecb"}[n]
     openssl = shutil.which("openssl")
     if not openssl:
-        raise RuntimeError("找不到 openssl，无法解密码库")
+        raise RuntimeError(tr("找不到 openssl，无法解密码库"))
     proc = subprocess.run(
         [openssl, "enc", "-d", "-" + algo, "-K", bytes(key_bytes).hex(), "-nopad"],
         input=raw,
         capture_output=True,
     )
     if proc.returncode != 0 or not proc.stdout:
-        raise RuntimeError("AES 解密失败: %s" % proc.stderr.decode("utf-8", "replace")[:200])
+        raise RuntimeError(tr("AES 解密失败: %s") % proc.stderr.decode("utf-8", "replace")[:200])
     return proc.stdout
 
 
@@ -228,7 +231,7 @@ def decrypt_pattern(encoded, secret_key=None):
     :return: list[int] 交替的 mark/space 微秒时长，首项是 pulse
     """
     if not encoded or not isinstance(encoded, str):
-        raise ValueError("空密文")
+        raise ValueError(tr("空密文"))
     raw = base64.b64decode(encoded)
     key = secret_key or PATTERN_KEY
     plain = b""
@@ -245,7 +248,7 @@ def decrypt_pattern(encoded, secret_key=None):
             except Exception:
                 pass
     if plain[:2] != b"\x1f\x8b":
-        raise ValueError("解密结果不是 GZIP（key 不匹配？头部 %s）" % plain[:2].hex())
+        raise ValueError(tr("解密结果不是 GZIP（key 不匹配？头部 %s）") % plain[:2].hex())
     return json.loads(gzip.decompress(plain).decode("utf-8"))
 
 
@@ -279,6 +282,9 @@ def brands(deviceid):
         if bid in seen:
             continue
         seen.add(bid)
+        for info in b.get("info") or []:
+            if isinstance(info, dict) and info.get("country") == "EN":
+                i18n.add_brand(b.get("name"), info.get("name"))
         out.append({"brandid": bid, "name": b.get("name") or str(bid)})
     return out
 
@@ -537,7 +543,7 @@ def pin_remote(matchid, vendor=None, data=None):
     if _pinned_remote(matchid, vendor):
         return None
     if not vendor or not _usable_remote(data):
-        raise ValueError("码表无法验证")
+        raise ValueError(tr("码表无法验证"))
     _write_json(_pin_path(matchid, vendor), dict(data, vendor=vendor))
     remote.cache_clear()
     timing.cache_clear()
@@ -571,7 +577,7 @@ def remote(matchid, vendor=None):
         data = _remote_record(response, matchid, v)
         if data:
             return data
-    raise LookupError("型号 %s 在 vendor=%s 下都没有按键" % (matchid, ",".join(candidates)))
+    raise LookupError(tr("型号 %s 在 vendor=%s 下都没有按键") % (matchid, ",".join(candidates)))
 
 
 def key_names(matchid, vendor=None):
@@ -584,7 +590,7 @@ def timing(matchid, key, vendor=None):
     r = remote(matchid, vendor)
     cipher = r["keys"].get(key)
     if cipher is None:
-        raise KeyError("该型号没有按键 %r，可选：%s" % (key, ", ".join(r["keys"]) or "(空)"))
+        raise KeyError(tr("该型号没有按键 %r，可选：%s") % (key, ", ".join(r["keys"]) or "(空)"))
     return r["frequency"], decrypt_pattern(cipher, r.get("secret_key"))
 
 
@@ -662,7 +668,7 @@ def main(argv):
 
     if cmd == "devices":
         rows = [(d["deviceid"], d["name"]) for d in devices()]
-        _print_table(rows, ["id", "设备"])
+        _print_table([(r[0], tr(r[1])) for r in rows], ["id", tr("设备")])
         return 0
 
     if cmd == "brands":
@@ -671,39 +677,39 @@ def main(argv):
         items = brands(devid)
         if kw:
             items = [b for b in items if kw in b["name"]]
-        _print_table([(b["brandid"], b["name"]) for b in items], ["brandid", "品牌"])
-        print("  共 %d 条" % len(items))
+        _print_table([(b["brandid"], tr(b["name"])) for b in items], ["brandid", tr("品牌")])
+        print(tr("  共 %d 条") % len(items))
         return 0
 
     if cmd == "models":
         devid, brandid = int(argv[2]), int(argv[3])
         items = models(devid, brandid)
-        _print_table([(m["id"], m["vendor"], m["name"]) for m in items], ["matchid", "vendor", "型号"])
+        _print_table([(m["id"], m["vendor"], m["name"]) for m in items], ["matchid", "vendor", tr("型号")])
         return 0
 
     if cmd == "keys":
         mid = argv[2]
         vendor = argv[3] if len(argv) > 3 else None
         r = remote(mid, vendor)
-        print("型号 %s  vendor=%s  载波 %d Hz  type=%s" % (
+        print(tr("型号 %s  vendor=%s  载波 %d Hz  type=%s") % (
             r["id"], r["vendor"], r["frequency"], r["type"]))
-        print("按键(%d)：%s" % (len(r["keys"]), ", ".join(r["keys"])))
+        print(tr("按键(%d)：%s") % (len(r["keys"]), ", ".join(r["keys"])))
         return 0
 
     if cmd == "code":
         mid, key = argv[2], argv[3]
         vendor = argv[4] if len(argv) > 4 else None
         freq, arr = timing(mid, key, vendor)
-        print("载波 %d Hz, %d 段, 总时长 %.1f ms" % (freq, len(arr), sum(arr) / 1000))
-        print("前 16:", arr[:16])
-        print("末 6 :", arr[-6:])
+        print(tr("载波 %d Hz, %d 段, 总时长 %.1f ms") % (freq, len(arr), sum(arr) / 1000))
+        print(tr("前 16:"), arr[:16])
+        print(tr("末 6 :"), arr[-6:])
         return 0
 
     if cmd == "send":
         mid, key = argv[2], argv[3]
         vendor = argv[4] if len(argv) > 4 else None
         freq, n, ms = send(mid, key, vendor)
-        print("✅ 已发射 %s/%s：%d Hz, %d 段, %.1f ms" % (mid, key, freq, n, ms))
+        print(tr("✅ 已发射 %s/%s：%d Hz, %d 段, %.1f ms") % (mid, key, freq, n, ms))
         return 0
 
     if cmd == "raw":
@@ -712,18 +718,18 @@ def main(argv):
         with open(path, encoding="utf-8") as f:
             arr = [int(x) for x in f.read().split()]
         transmit(freq, arr)
-        print("✅ 已发射 raw：%d 段" % len(arr))
+        print(tr("✅ 已发射 raw：%d 段") % len(arr))
         return 0
 
     if cmd == "listen":
         secs = int(argv[2]) if len(argv) > 2 else 5
         lines = listen(secs)
-        print("收到 %d 行" % len(lines))
+        print(tr("收到 %d 行") % len(lines))
         for ln in lines[:40]:
             print("  ", ln)
         return 0
 
-    print("未知命令: %s" % cmd)
+    print(tr("未知命令: %s") % cmd)
     print(__doc__)
     return 1
 

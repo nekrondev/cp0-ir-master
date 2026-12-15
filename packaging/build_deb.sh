@@ -8,7 +8,7 @@ fi
 cd "$(dirname "$0")/.."
 
 PKG=cp0-ir-master
-VERSION=${VERSION:-1.0.1}
+VERSION=${VERSION:-1.0.1+i18n3}
 ARCH=${ARCH:-arm64}
 # 不清空 build，保留旧包、源码归档和演示视频。
 mkdir -p build
@@ -27,6 +27,11 @@ install -m 644 src/miir.py             "$STAGE/usr/lib/${PKG}/miir.py"
 install -m 644 src/kkac.py             "$STAGE/usr/lib/${PKG}/kkac.py"
 install -m 644 src/cp0_pinyin.py       "$STAGE/usr/lib/${PKG}/cp0_pinyin.py"
 install -m 644 src/irlearn.py          "$STAGE/usr/lib/${PKG}/irlearn.py"
+install -m 644 src/flipper_db.py       "$STAGE/usr/lib/${PKG}/flipper_db.py"
+install -m 644 src/flipper_ir.py       "$STAGE/usr/lib/${PKG}/flipper_ir.py"
+install -m 644 src/i18n.py             "$STAGE/usr/lib/${PKG}/i18n.py"
+install -m 644 src/i18n_en.py          "$STAGE/usr/lib/${PKG}/i18n_en.py"
+install -m 644 src/cp0_brands_en.py    "$STAGE/usr/lib/${PKG}/cp0_brands_en.py"
 install -m 644 src/cp0_ir_remote.py    "$STAGE/usr/lib/${PKG}/cp0_ir_remote.py"
 install -m 644 assets/cp0-ir-master.png "$STAGE/usr/share/APPLaunch/share/images/cp0-ir-master.png"
 install -m 644 packaging/cp0-ir-master.desktop \

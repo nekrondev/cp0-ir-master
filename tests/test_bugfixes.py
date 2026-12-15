@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """针对 P0/P1 审计缺陷的离线回归测试（不依赖真实硬件与外网）。"""
+import os as _os
+_os.environ.setdefault("CP0_IR_LANG", "zh")  # these tests assert the Chinese source strings
 import base64
 import gzip
 import json

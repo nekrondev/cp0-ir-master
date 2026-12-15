@@ -18,6 +18,8 @@ import struct
 import tempfile
 import time
 
+from i18n import tr
+
 DEV_RX = "/dev/lirc1"
 DEV_TX = "/dev/lirc0"
 
@@ -177,14 +179,21 @@ def next_key_name(name=REMOTE_NAME):
     return "键%d" % index
 
 
+def _forget_signal(remote, key_name):
+    """Imported keys carry their own carrier and toggle variant; a new recording replaces both."""
+    for field in ("freqs", "alt"):
+        (remote.get(field) or {}).pop(key_name, None)
+
+
 def store_key(key_name, timings, frequency=38000, name=REMOTE_NAME):
     clean = _clean_timings(timings)
     if len(clean) < MIN_FRAME:
-        raise ValueError("红外波形太短，拒绝保存")
+        raise ValueError(tr("红外波形太短，拒绝保存"))
     db = load_db()
     remote = db["remotes"].setdefault(name, {"frequency": frequency, "keys": {}})
     remote["frequency"] = int(frequency or 38000)
     remote.setdefault("keys", {})[key_name] = clean
+    _forget_signal(remote, key_name)
     save_db(db)
     return key_name
 
@@ -195,6 +204,7 @@ def drop_key(key_name, name=REMOTE_NAME):
     keys = remote.get("keys") or {}
     keys.pop(key_name, None)
     remote["keys"] = keys
+    _forget_signal(remote, key_name)
     db["remotes"][name] = remote
     save_db(db)
 
@@ -261,9 +271,9 @@ def _clean_timings(timings):
     try:
         out = [int(us) for us in timings]
     except (TypeError, ValueError) as exc:
-        raise ValueError("红外波形不是有效时长数组") from exc
+        raise ValueError(tr("红外波形不是有效时长数组")) from exc
     if any(us <= 0 for us in out):
-        raise ValueError("红外波形包含非正数时长")
+        raise ValueError(tr("红外波形包含非正数时长"))
     if len(out) % 2 == 0:
         out.pop()                       # 去掉末尾 space，不能改变前面的交替关系
     return out
@@ -288,11 +298,11 @@ def parse_recording_text(text):
         elif line.startswith("raw_us="):
             raw = [int(v) for v in line.split("=", 1)[1].split(",") if v.strip()]
     if raw is None:
-        raise ValueError("原机录音缺少 raw_us")
+        raise ValueError(tr("原机录音缺少 raw_us"))
     events = [("pulse" if value > 0 else "space", abs(value)) for value in raw]
     timings = _events_to_timings(events)
     if len(timings) < MIN_FRAME:
-        raise ValueError("原机录音没有完整红外波形")
+        raise ValueError(tr("原机录音没有完整红外波形"))
     return carrier, timings
 
 
@@ -320,11 +330,11 @@ def _capture_events(seconds=20.0, on_tick=None, device=DEV_RX, stop_event=None):
     if stop_event is not None and stop_event.is_set():
         return []
     if not os.path.exists(device):
-        raise FileNotFoundError("%s 不存在：gpio_ir_recv overlay 未启用？" % device)
+        raise FileNotFoundError(tr("%s 不存在：gpio_ir_recv overlay 未启用？") % device)
     try:
         fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
     except OSError as exc:
-        raise RuntimeError("红外接收器打不开：%s" % exc) from exc
+        raise RuntimeError(tr("红外接收器打不开：%s") % exc) from exc
 
     events = []
     pending = b""
@@ -361,7 +371,7 @@ def _capture_events(seconds=20.0, on_tick=None, device=DEV_RX, stop_event=None):
             except BlockingIOError:
                 continue
             except OSError as exc:
-                raise RuntimeError("读取红外失败：%s" % exc) from exc
+                raise RuntimeError(tr("读取红外失败：%s") % exc) from exc
             if not chunk:
                 break
             last_data = time.monotonic()
@@ -374,7 +384,7 @@ def _capture_events(seconds=20.0, on_tick=None, device=DEV_RX, stop_event=None):
                     continue
                 kind, duration = event
                 if kind == "overrun":
-                    raise RuntimeError("红外接收溢出，请重新学习这个键")
+                    raise RuntimeError(tr("红外接收溢出，请重新学习这个键"))
                 if kind == "timeout":
                     if len(_events_to_timings(events)) >= MIN_FRAME:
                         return events
@@ -389,7 +399,7 @@ def _capture_events(seconds=20.0, on_tick=None, device=DEV_RX, stop_event=None):
                     continue
                 events.append(event)
                 if len(events) > MAX_EVENTS:
-                    raise RuntimeError("红外波形异常过长，请短按遥控器按键")
+                    raise RuntimeError(tr("红外波形异常过长，请短按遥控器按键"))
             pending = pending[complete:]
     finally:
         os.close(fd)
@@ -437,16 +447,16 @@ def send_pulses(timings, carrier=38000, device=DEV_TX, duty_cycle=50):
     """按原机方式直写 uint32 时长；原机 .ir 默认占空比为 50%。"""
     values = _clean_timings(timings)
     if len(values) < MIN_FRAME:
-        raise ValueError("红外波形太短，拒绝发送")
+        raise ValueError(tr("红外波形太短，拒绝发送"))
     if any(us > LIRC_MAX_DURATION for us in values):
-        raise ValueError("红外脉冲时长超过 LIRC 上限")
+        raise ValueError(tr("红外脉冲时长超过 LIRC 上限"))
     carrier = int(carrier or 38000)
     payload = struct.pack("<%dI" % len(values), *values)
 
     try:
         fd = os.open(device, os.O_WRONLY)
     except OSError as exc:
-        raise RuntimeError("红外发射器打不开：%s" % exc) from exc
+        raise RuntimeError(tr("红外发射器打不开：%s") % exc) from exc
     try:
         _set_u32(fd, LIRC_SET_SEND_MODE, LIRC_MODE_PULSE)
         _set_u32(fd, LIRC_SET_SEND_CARRIER, carrier)
@@ -459,11 +469,11 @@ def send_pulses(timings, carrier=38000, device=DEV_TX, duty_cycle=50):
         while written < len(payload):
             count = os.write(fd, view[written:])
             if count <= 0:
-                raise OSError("LIRC 短写")
+                raise OSError(tr("LIRC 短写"))
             written += count
     except OSError as exc:
         write_log("tx error %s" % exc)
-        raise RuntimeError("红外发射失败：%s" % exc) from exc
+        raise RuntimeError(tr("红外发射失败：%s") % exc) from exc
     finally:
         os.close(fd)
     write_log("tx ok n=%d carrier=%d" % (len(values), carrier))
@@ -556,7 +566,7 @@ def code_text(timings):
 
 
 def describe(timings):
-    base = "%d 段 · %.1f ms" % (len(timings), sum(timings) / 1000.0)
+    base = tr("%d 段 · %.1f ms") % (len(timings), sum(timings) / 1000.0)
     code = code_text(timings)
     return (base + "  " + code) if code else base
 
@@ -603,6 +613,27 @@ def new_remote(type_name="自定义"):
     return name
 
 
+def import_remote(title, type_name, keys):
+    """Store a complete remote in one write. keys: [(name, carrier, timings, alternate or None)].
+
+    "freqs" holds the carrier per key, "alt" the second waveform of protocols with a toggle bit.
+    """
+    db = load_db()
+    remotes = db.setdefault("remotes", {})
+    name, n = "自学·" + title, 2
+    while name in remotes:
+        name, n = "自学·%s #%d" % (title, n), n + 1
+    remotes[name] = {
+        "frequency": int(keys[0][1]), "type": type_name, "imported": True,
+        "seq": max([int(r.get("seq") or 0) for r in remotes.values()] or [0]) + 1,
+        "keys": {k: _clean_timings(wave) for k, _f, wave, _a in keys},
+        "freqs": {k: int(freq) for k, freq, _w, _a in keys},
+        "alt": {k: _clean_timings(alt) for k, _f, _w, alt in keys if alt},
+    }
+    save_db(db)
+    return name
+
+
 def remote_meta(name):
     return (load_db().get("remotes") or {}).get(name) or {}
 
@@ -645,7 +676,7 @@ def store_single(label, timings, frequency=38000, category="单键"):
     """存一条独立红外波形为快捷单键（类似官方固件，一键直发）。"""
     clean = _clean_timings(timings)
     if len(clean) < MIN_FRAME:
-        raise ValueError("红外波形太短，拒绝保存")
+        raise ValueError(tr("红外波形太短，拒绝保存"))
     base = (label or "单键").strip() or "单键"
     db = load_db()
     singles = db.setdefault("singles", {})
@@ -764,7 +795,7 @@ def store_override(mid, key_name, timings, frequency=38000, names=None):
     """给在线遥控器（mid）的单个键补录/覆盖原始波形。"""
     clean = _clean_timings(timings)
     if len(clean) < MIN_FRAME:
-        raise ValueError("红外波形太短，拒绝保存")
+        raise ValueError(tr("红外波形太短，拒绝保存"))
     db = load_db()
     overrides = db.setdefault("overrides", {})
     by_mid = overrides.setdefault(str(mid), {})

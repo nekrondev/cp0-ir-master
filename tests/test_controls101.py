@@ -1,4 +1,6 @@
 """物理按键边沿与空调状态帧的顺序。所有发射均在设备边界截获。"""
+import os as _os
+_os.environ.setdefault("CP0_IR_LANG", "zh")  # these tests assert the Chinese source strings
 import struct
 import threading
 import unittest

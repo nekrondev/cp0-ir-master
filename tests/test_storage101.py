@@ -1,4 +1,6 @@
 """收藏原子更新与码表缓存回归，全部文件、网络和发射均隔离。"""
+import os as _os
+_os.environ.setdefault("CP0_IR_LANG", "zh")  # these tests assert the Chinese source strings
 import json
 import os
 from pathlib import Path

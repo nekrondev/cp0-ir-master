@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """单键试发、回放、在线补录和整套自学共用真实 play() 接口。"""
+import os as _os
+_os.environ.setdefault("CP0_IR_LANG", "zh")  # these tests assert the Chinese source strings
 import os
 import tempfile
 import unittest

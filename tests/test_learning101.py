@@ -1,4 +1,6 @@
 """本地模拟红外学习与在线遥控器补录，所有录制和发射都由替身接管。"""
+import os as _os
+_os.environ.setdefault("CP0_IR_LANG", "zh")  # these tests assert the Chinese source strings
 import tempfile
 import unittest
 from contextlib import ExitStack

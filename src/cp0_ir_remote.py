@@ -36,8 +36,12 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import i18n  # noqa: E402
+from i18n import tr  # noqa: E402
 import miir
 import irlearn  # 红外学习：把原遥控器信号录进自己的码库
+import flipper_db  # noqa: E402
+import flipper_ir  # noqa: E402
 import kkac  # noqa: E402
 import cp0_pinyin  # noqa: E402
 
@@ -721,12 +725,32 @@ def font(size, bold=False):
 
 
 def clip(face, text, maxw):
-    text = str(text)
+    text = tr(str(text))
     if face.getlength(text) <= maxw:
         return text
     while text and face.getlength(text + "…") > maxw:
         text = text[:-1]
     return text + "…"
+
+
+def fit_font(size, bold, text, maxw, smallest=8):
+    """English labels run longer: shrink the face before clip() has to cut."""
+    face = font(size, bold)
+    if i18n.is_english():
+        text = tr(str(text))
+        while size > smallest and face.getlength(text) > maxw:
+            size -= 1
+            face = font(size, bold)
+    return face
+
+
+def localized_draw(image):
+    """Drawing context that translates every string on its way to the screen."""
+    d = ImageDraw.Draw(image)
+    if i18n.is_english():
+        draw_text = d.text
+        d.text = lambda xy, text, *args, **kw: draw_text(xy, i18n.polish(tr(text)), *args, **kw)
+    return d
 
 
 # ---------------------------------------------------------------- 帧缓冲
@@ -1259,7 +1283,7 @@ class App:
         mid = entry.get("mid")
         if any(r.get("mid") == mid for r in self.state.get("saved", [])):
             if self.save_favorite(entry):
-                self.toast_show("已更新「%s」" % (entry.get("label") or mid)[:14], ACCENT, 2.0)
+                self.toast_show(tr("已更新「%s」") % (entry.get("label") or mid)[:14], ACCENT, 2.0)
             return
         conflict = self._find_saved_conflict(entry)
         if conflict is not None:
@@ -1301,7 +1325,7 @@ class App:
                     return
                 self._save_pending = None
                 self.go("remote")
-                self.toast_show("已覆盖旧方案「%s」" % (entry.get("label") or "")[:14], ACCENT, 2.2)
+                self.toast_show(tr("已覆盖旧方案「%s」") % (entry.get("label") or "")[:14], ACCENT, 2.2)
             elif choice == 1:
                 if not self.save_favorite(entry):
                     return
@@ -1324,10 +1348,10 @@ class App:
         old_sub = self._short_mid(conflict.get("mid"))
         new_sub = self._short_mid(entry.get("mid"))
         self._header(d, "保存方式 · 防重复", new_sub, ACCENT)
-        d.text((10, 27), clip(font(10), "已有同类设备：%s %s" % (old_name, old_sub), 300),
+        d.text((10, 27), clip(font(10), tr("已有同类设备：%s %s") % (old_name, old_sub), 300),
                font=font(10), fill=DIM, anchor="lt")
         opts = [
-            ("覆盖旧的", "替换 %s %s" % (old_name[:12], old_sub)),
+            ("覆盖旧的", tr("替换 %s %s") % (old_name[:12], old_sub)),
             ("另存为新", "加房间标签区分（如客厅/卧室）"),
             ("仅试用不保存", "不加入「我的遥控器」"),
         ]
@@ -1486,6 +1510,9 @@ class App:
                 {"label": dev["name"], "sub": "", "kind": "device", "data": dev}
                 for dev in self.devices
             ]
+            if getattr(self, "flow", "") == "automatch":
+                self.items.insert(0, {"tag": "IR", "label": "Flipper 数据库", "sub": "按任意键识别",
+                                      "kind": "flipper_match", "data": None})
             return
         cat_hits = []
         brand_hits = []
@@ -1494,10 +1521,11 @@ class App:
             dname = str(dev.get("name") or "")
             d_ascii = dname.lower()
             d_py = cp0_pinyin.variants(dname)
+            d_en = i18n.search_key(dname)
             cscore = -1
-            if d_ascii.startswith(q):
+            if d_ascii.startswith(q) or d_en.startswith(q):
                 cscore = 0
-            elif q in d_ascii:
+            elif q in d_ascii or q in d_en:
                 cscore = 1
             elif d_py and d_py[0].startswith(q):
                 cscore = 2
@@ -1514,10 +1542,11 @@ class App:
                     continue
                 b_ascii = bname.lower()
                 b_py = cp0_pinyin.variants(bname)
+                b_en = i18n.search_key(bname)
                 bscore = -1
-                if b_ascii.startswith(q):
+                if b_ascii.startswith(q) or b_en.startswith(q):
                     bscore = 0
-                elif q in b_ascii:
+                elif q in b_ascii or q in b_en:
                     bscore = 1
                 elif b_py and b_py[0].startswith(q):
                     bscore = 2
@@ -1574,6 +1603,7 @@ class App:
         """给品牌字典挂上检索键（只算一次）。"""
         if "_py" not in brand:
             brand["_ascii"] = str(brand.get("name") or "").lower()
+            brand["_en"] = i18n.search_key(brand.get("name"))
             brand["_py"] = cp0_pinyin.variants(str(brand.get("name") or ""))
         return brand
 
@@ -1583,9 +1613,10 @@ class App:
         if not query:
             return 0
         name = brand.get("_ascii") or str(brand.get("name") or "").lower()
-        if name.startswith(query):
+        english = brand.get("_en") or ""
+        if name.startswith(query) or english.startswith(query):
             return 0
-        if query in name:
+        if query in name or query in english:
             return 1
         pys = brand.get("_py") or []
         if pys and pys[0].startswith(query):
@@ -1603,16 +1634,16 @@ class App:
                         "kind": "auto", "data": None})
         for i, g in enumerate(self.groups):
             if g.get("kind") == "state":
-                label, sub = "方案 %d" % (i + 1), "状态型"
+                label, sub = tr("方案 %d") % (i + 1), "状态型"
             else:
-                label, sub = "方案 %d" % (i + 1), "%d 码" % len(g["keysetids"])
+                label, sub = tr("方案 %d") % (i + 1), tr("%d 码") % len(g["keysetids"])
             out.append({"label": label, "sub": sub, "kind": "group", "data": g})
         # 方案列表只附带与当前设备类目一致的自学遥控器，避免「盒子 → 华为」里混进「自学·电视」。
         cur_dev = (self.device or {}).get("name") or ""
         for name, tname, nkeys in irlearn.list_learned():
             if cur_dev and tname != cur_dev:
                 continue
-            out.append({"label": name, "sub": "%d 键" % nkeys,
+            out.append({"label": name, "sub": tr("%d 键") % nkeys,
                         "kind": "learned", "data": name})
         return out
 
@@ -1628,7 +1659,7 @@ class App:
             return
         if not self.ac.supports(action):
             # 码表里这个字段只有 1 组规则 = 不可调，别再发一帧和上一键一样的内容
-            self.toast_show("该码表不支持「%s」" % AC_LABELS.get(action, action), DIM, 1.4)
+            self.toast_show(tr("该码表不支持「%s」") % AC_LABELS.get(action, action), DIM, 1.4)
             return
         st = dict(self.ac_state or self.ac.initial_state())
         mode = self.ac.mode(st.get("mode", 0))
@@ -1685,7 +1716,7 @@ class App:
             target_mode = 0 if action == "ac_cool" else 1
             nxt = next((m for m in modes if m["value"] == target_mode), None)
             if nxt is None:
-                self.toast_show("该码表不支持「%s」" % AC_LABELS.get(action, action), DIM, 1.4)
+                self.toast_show(tr("该码表不支持「%s」") % AC_LABELS.get(action, action), DIM, 1.4)
                 return
             st["mode"] = nxt["value"]
             nxt_temps = [t for i, t in enumerate(nxt["temperatures"] or [])
@@ -1720,10 +1751,10 @@ class App:
                     miir.transmit(freq, timings)
                 label = AC_LABELS.get(action, action)
                 if action in ("ac_temp_up", "ac_temp_down"):
-                    label = "温度 %d℃" % state["temperature"]
-                status, toast = "已发", ("已发送 %s" % label, time.time() + 1.6, ACCENT)
+                    label = tr("温度 %d℃") % state["temperature"]
+                status, toast = "已发", (tr("已发送 %s") % label, time.time() + 1.6, ACCENT)
             except Exception as exc:  # noqa: BLE001
-                status, toast = "失败", ("编码/发射失败: %s" % str(exc)[:42],
+                status, toast = "失败", (tr("编码/发射失败: %s") % str(exc)[:42],
                                          time.time() + 3.0, DANGER)
             with self._state_lock:
                 if self.ac is cfg and self._ac_request is request:
@@ -1757,15 +1788,15 @@ class App:
                     ov_freq, ov_timings = irlearn.get_override(mid, name, names)
                     if ov_timings:
                         irlearn.play(freq=ov_freq, timings=ov_timings)
-                        self.toast = ("已发送 %s (补录)" % label,
+                        self.toast = (tr("已发送 %s (补录)") % label,
                                       time.time() + 1.6, ACCENT)
                         return
                     freq, timings = miir.timing(mid, name, vendor)
                     miir.transmit(freq, timings)
-                self.toast = ("已发送 %s · %d 段" % (label, len(timings)),
+                self.toast = (tr("已发送 %s · %d 段") % (label, len(timings)),
                               time.time() + 1.6, ACCENT)
             except Exception as exc:  # noqa: BLE001
-                self.toast = ("发送失败: %s" % str(exc)[:42], time.time() + 3.0, DANGER)
+                self.toast = (tr("发送失败: %s") % str(exc)[:42], time.time() + 3.0, DANGER)
             finally:
                 self._add_sending(-1)
 
@@ -2056,7 +2087,7 @@ class App:
                 if not timings and group.get("power"):
                     timings = miir.decrypt_pattern(group["power"])
                 if not timings:
-                    raise RuntimeError("该方案没有电源码")
+                    raise RuntimeError(tr("该方案没有电源码"))
                 freq = group.get("frequency") or 38000
             with self.send_lock:
                 if self.autotest is st:
@@ -2074,7 +2105,7 @@ class App:
         st["firing"] = False
         if error:
             st["sent"] = 0
-            st["err"] = "发射失败 · 按 5 重试 " + error[:24]
+            st["err"] = tr("发射失败 · 按 5 重试 ") + error[:24]
             return
         st["sent"] += 1
         if st["stage"] == "power" and st["groups"][st["i"]].get("kind") == "state":
@@ -2462,7 +2493,7 @@ class App:
                       tested=False, error=None):
         names = list((data.get("keys") or {}).keys())
         if not names:
-            raise RuntimeError("该码表没有按键")
+            raise RuntimeError(tr("该码表没有按键"))
         return {"ac": False, "names": names, "remote": data,
                 "freq": data.get("frequency") or (group or {}).get("frequency") or 38000,
                 "vendor": vendor, "kid": kid, "pos": pos, "total": total,
@@ -2483,7 +2514,7 @@ class App:
                     return data, vendor
             except Exception as exc:  # noqa: BLE001
                 last = exc
-        raise RuntimeError("取不到码表 %s: %s" % (kid, last))
+        raise RuntimeError(tr("取不到码表 %s: %s") % (kid, last))
 
     def _pair(self, group, pos, test=True):
         kids = group["keysetids"]
@@ -2497,7 +2528,7 @@ class App:
                     miir.transmit(group["frequency"], timings)
                 tested = True
             except Exception as exc:  # noqa: BLE001
-                error = "试发失败: %s" % str(exc)[:40]
+                error = tr("试发失败: %s") % str(exc)[:40]
         data, vendor = self._fetch_remote(kid)
         if is_state_table(data):
             # 分组树里也可能混着状态型码表，按码表内容而非预标记分流
@@ -2521,8 +2552,8 @@ class App:
             return name in ("4", "5", "UP", "DOWN")
         if self.screen == "home":
             return name in CURSOR_MOVES
-        if self.screen in ("groups", "learntypes", "mylearned", "save_confirm",
-                           "autotest_fallback", "match_next"):
+        if self.screen in ("groups", "learntypes", "mylearned", "import", "save_confirm",
+                           "autotest_fallback", "match_next", "flipper"):
             return name in CURSOR_MOVES or name in ("4", "5")
         return False
 
@@ -2571,6 +2602,9 @@ class App:
             return
         if self.screen == "match_next":
             self._match_next_key(name, value)
+            return
+        if self.screen == "flipper":
+            self._flip_key(name, value)
             return
         if self.screen == "learn":
             self._learn_key(name)
@@ -2636,7 +2670,10 @@ class App:
             if not repeat:
                 self._back()
         elif slot == 4:
-            # 键 8：品牌页=清空筛选，方案页=删除自学方案
+            # 键 8：品牌页=清空筛选，方案页=删除自学方案，学习页=导入
+            if not repeat and self.screen == "learntypes":
+                self.open_import()
+                return
             if not repeat and self.screen == "groups":
                 self._delete_learned()
                 return
@@ -2780,7 +2817,7 @@ class App:
             if name in self.remote_keys_all:
                 self.send_ir(name)
             else:
-                self.toast_show("该码表没有 %s 键" % name, DIM, 1.2)
+                self.toast_show(tr("该码表没有 %s 键") % name, DIM, 1.2)
 
     def _category_name(self):
         if getattr(self, "learned_remote", None):
@@ -2822,7 +2859,7 @@ class App:
         if target is not None:
             self.send_ir(target)
         else:
-            self.toast_show("该遥控器没有「%s」" % label, DIM, 1.3)
+            self.toast_show(tr("该遥控器没有「%s」") % label, DIM, 1.3)
 
     def _footer_action(self, slot):
         if self.ac:
@@ -2833,7 +2870,7 @@ class App:
         if target:
             self.send_ir(target)
         elif label:
-            self.toast_show("该码表没有「%s」" % label, DIM, 1.3)
+            self.toast_show(tr("该码表没有「%s」") % label, DIM, 1.3)
 
     def _press_cell(self, idx):
         """Enter 或面板直发键执行指定格。"""
@@ -2843,7 +2880,7 @@ class App:
         if name is None:
             return
         if not self.ac and name not in self.remote_keys_all:
-            self.toast_show("该遥控器没有「%s」" % ir_label(name), DIM, 1.3)
+            self.toast_show(tr("该遥控器没有「%s」") % ir_label(name), DIM, 1.3)
             return
         if self.ac:
             self._ac_press(name)          # 状态型：先改完整状态再拼帧
@@ -2913,6 +2950,8 @@ class App:
                 self.go("groups")
             else:
                 self.open_home()
+        elif self.screen == "import":
+            self._import_back()
         elif self.screen in ("mylearned", "learntypes", "types"):
             self.open_home()
         elif self.screen == "groups":
@@ -2942,6 +2981,12 @@ class App:
             self.start_learn(item.get("label") or "")
         elif kind == "quick_learn":
             self.start_quick_learn()
+        elif kind == "flipper_match":
+            self.open_flipper_match()
+        elif kind == "import_dir":
+            self._import_open_dir(item["data"])
+        elif kind == "import_file":
+            self._import_file(item["data"])
         elif kind == "learned":
             self.open_learned(item["data"])
         elif kind == "single":
@@ -3024,6 +3069,9 @@ class App:
         if kind == "qlearn":
             self._qlearn_done(result, error)
             return
+        if kind in ("flip_listen", "flip_install"):
+            self._flip_done(kind, result, error)
+            return
         if kind == "wizard_emit":
             self._wizard_emit_done(error)
             return
@@ -3031,7 +3079,7 @@ class App:
             if kind in ("pair", "ac"):
                 self._auto_save_next = False
             self.error = error
-            self.toast_show(error[:40], DANGER, 4.0)
+            self.toast_show(error[:60] if i18n.is_english() else error[:40], DANGER, 4.0)
             return
         self.error = None
         if kind == "match":
@@ -3163,7 +3211,7 @@ class App:
 
     def draw(self):
         image = Image.new("RGB", (W, H), BG)
-        d = ImageDraw.Draw(image)
+        d = localized_draw(image)
         if self.sel >= len(self.items):
             self.sel = max(0, len(self.items) - 1)
         if self.screen == "home":
@@ -3186,6 +3234,8 @@ class App:
             self._draw_match(d)
         elif self.screen == "match_next":
             self._draw_match_next(d)
+        elif self.screen == "flipper":
+            self._draw_flipper(d)
         else:
             self._draw_list(d)
         self.last_frame = image
@@ -3215,11 +3265,11 @@ class App:
     def _draw_home(self, d):
         count = self._saved_count()
         dev_n = len(self.devices) or 13
-        right = ("已存 %d 个 · %d 类" % (count, dev_n)) if count else ("%d 类码库" % dev_n)
+        right = (tr("已存 %d 个 · %d 类") % (count, dev_n)) if count else (tr("%d 类码库") % dev_n)
         self._header(d, "IR Master · 红外大师  v1.0.1", right)
 
         cards = [
-            ("我的遥控器", ("%d 个 · 拿来就用" % count) if count else "还没有 · 先配一个", "star", "4"),
+            ("我的遥控器", (tr("%d 个 · 拿来就用") % count) if count else "还没有 · 先配一个", "star", "4"),
             ("智能配对", "无遥控器 · 逐键精筛", "bolt", "5"),
             ("按键识码", "有遥控器 · 找全套", "wave", "6"),
             ("红外学习", "录单键 / 录整套", "rec", "7"),
@@ -3260,10 +3310,12 @@ class App:
 
     def _header(self, d, title, right="", title_color=FG):
         d.rectangle((0, 0, W, 19), fill=PANEL)
-        d.text((7, 10), clip(font(13, True), title, 208), font=font(13, True),
+        face = fit_font(13, True, title, 208, 10)
+        d.text((7, 10), clip(face, title, 208), font=face,
                fill=title_color, anchor="lm")
         if right:
-            d.text((W - 7, 10), clip(font(10), right, 92), font=font(10),
+            face = fit_font(10, False, right, 92)
+            d.text((W - 7, 10), clip(face, right, 92), font=face,
                    fill=DIM, anchor="rm")
         d.line((0, 19, W, 19), fill="#1d2a35")
 
@@ -3281,7 +3333,10 @@ class App:
             key_c = "#5a2a12" if is_act else DIM
             d.rounded_rectangle((cx - 23, 142, cx + 23, 164), radius=5,
                                 fill=fill, outline=outline)
-            d.text((cx + 2, 153), clip(font(11, is_act), text, 38), font=font(11, is_act),
+            # English words are wider: keep them clear of the key number at the left
+            shift, room = (4, 34) if i18n.is_english() else (2, 38)
+            face = fit_font(11, is_act, text, room)
+            d.text((cx + shift, 153), clip(face, text, room), font=face,
                    fill=txt_c, anchor="mm")
             d.text((cx - 20, 145), BOTTOM_KEYS[slot], font=font(8), fill=key_c, anchor="la")
             d.line((cx, 165, cx, H - 1), fill=ACCENT)
@@ -3300,30 +3355,39 @@ class App:
             return
         # 条带 126~136：上沿让出行尾(125)，下沿接底栏(136)，9px 字正好不出边
         d.rectangle((0, 126, W, 136), fill=color)
-        d.text((W // 2, 131), clip(font(9, True), text, 302), font=font(9, True),
+        face = fit_font(9, True, text, 302)
+        d.text((W // 2, 131), clip(face, text, 302), font=face,
                fill=SEL_TXT, anchor="mm")
 
     def _center_text(self, d, text, color=DIM, y=80):
-        d.text((W // 2, y), clip(font(12), text, 286), font=font(12), fill=color, anchor="mm")
+        face = fit_font(12, False, text, 300 if i18n.is_english() else 286, 9)
+        d.text((W // 2, y), clip(face, text, 300 if i18n.is_english() else 286),
+               font=face, fill=color, anchor="mm")
 
     # 列表屏 -----------------------------------------------------
+
+    @staticmethod
+    def _error_is(err, message):
+        """Match an OfflineError text in either language (Job cuts it at 70)."""
+        return message[:70] in err or tr(message)[:70] in err
 
     def _error_headline(self):
         """把异常翻成一句人话，别让所有失败都长成「读取失败」。"""
         err = self.error or ""
-        if "没联网" in err or "码库读不到" in err:
+        if self._error_is(err, "设备没联网，码库读不到"):
             return "码库要联网才能读"
-        if "服务器" in err:
+        if self._error_is(err, "码库服务器没响应（网络通但连不上）"):
             return "码库服务器没响应"
         return "读取失败"
 
     def _error_hint(self):
         err = self.error or ""
-        if "没联网" in err or "码库读不到" in err:
+        if self._error_is(err, "设备没联网，码库读不到"):
             return "先连上 Wi-Fi，再进这里"
-        if "服务器" in err:
+        if self._error_is(err, "码库服务器没响应（网络通但连不上）"):
             return "稍后重试，或用已缓存的品牌"
-        return (err[:22] + "…") if len(err) > 22 else err
+        limit = 60 if i18n.is_english() else 22
+        return (err[:limit] + "…") if len(err) > limit else err
 
 
     # ---------------------------------------------------------- 红外学习
@@ -3335,6 +3399,324 @@ class App:
         self.items = self._learn_type_items()
         self.sel = 0
         self.go("learntypes")
+
+    # ---------------------------------------------------------- 导入 Flipper Zero .ir
+
+    def open_import(self):
+        """文件浏览器：从上次导入的目录或主目录开始。"""
+        home = os.path.expanduser("~")
+        start = self.state.get("import_dir") or home
+        self._import_history = []
+        if not self._import_show(start) and start != home:
+            self._import_show(home)
+
+    def _import_show(self, path, sel=0):
+        """列出一个目录；读不了就留在原处。"""
+        path = os.path.abspath(path)
+        try:
+            folders, files = flipper_ir.list_folder(path)
+        except OSError:
+            self.toast_show("无法打开此目录", DANGER, 2.0)
+            return False
+        items = []
+        parent = os.path.dirname(path)
+        if parent != path:
+            items.append({"tag": "目录", "label": "..", "kind": "import_dir", "data": parent})
+        if not self._import_history:
+            items += [{"tag": "U盘", "label": v, "kind": "import_dir", "data": v}
+                      for v in flipper_ir.volumes() if v != path]
+        items += [{"tag": "目录", "label": f, "kind": "import_dir", "data": os.path.join(path, f)}
+                  for f in folders]
+        items += [{"tag": "IR", "label": f, "sub": size, "kind": "import_file",
+                   "data": os.path.join(path, f)} for f, size in files]
+        self._import_path = path
+        self._import_count = len(files)
+        self.items = items
+        self.go("import")
+        self.sel = max(0, min(sel, len(items) - 1))
+        self._clamp_view()
+        return True
+
+    def _import_open_dir(self, path):
+        self._import_history.append((self._import_path, self.sel))
+        if not self._import_show(path):
+            self._import_history.pop()
+
+    def _import_back(self):
+        """返回上一个浏览过的目录；回到起点后再按就退回学习页。"""
+        while self._import_history:
+            path, sel = self._import_history.pop()
+            if self._import_show(path, sel):
+                return
+        self.open_learn_types()
+
+    def _import_file(self, path):
+        try:
+            data = flipper_ir.load(path)
+        except (OSError, ValueError) as exc:
+            self._import_failed(exc)
+            return
+        if self._import_store(data):
+            self.state["import_dir"] = os.path.dirname(path)
+            save_state(self.state)
+
+    def _import_failed(self, exc):
+        reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
+        self.toast_show(tr("导入失败：%s") % reason[:60], DANGER, 3.0)
+
+    def _import_store(self, data):
+        """存成自学遥控器，并在「我的遥控器」里选中它。"""
+        try:
+            name = irlearn.import_remote(data["title"], data["type"], data["keys"])
+        except (OSError, ValueError) as exc:
+            self._import_failed(exc)
+            return False
+        self.open_my_learned()
+        self.sel = next((i for i, it in enumerate(self.items)
+                         if it.get("kind") == "learned" and it["data"] == name), 0)
+        self._clamp_view()
+        text = tr("已导入「%s」· %d 键") % (data["title"], len(data["keys"]))
+        if data["skipped"]:
+            text += tr(" · 跳过 %d 个") % data["skipped"]
+        self.toast_show(text, ACCENT, 3.0)
+        return True
+
+    # ---------------------------------------------------------- Flipper 数据库识别
+
+    FLIP_IDLE_SEC = 120         # 这么久没信号就停止接收
+
+    @staticmethod
+    def _irdb():
+        return flipper_db.Database(os.path.join(irlearn.DATA_DIR, "irdb"))
+
+    def open_flipper_match(self, timings=None, origin="types"):
+        """按原遥控器任意键，在离线数据库里找含有这些键的遥控器；多按几个键缩小范围。"""
+        self.flip = {"stage": "listen", "origin": origin, "codes": [], "results": [], "left": 0,
+                     "sel": 0, "view": 0, "err": None, "pending": timings, "progress": None,
+                     "source": None, "heard_at": 0.0, "active_at": time.time()}
+        self.go("flipper")
+        if self._irdb().ready():
+            self._flip_start()
+        else:
+            self._flip_setup()
+
+    def _flip_setup(self):
+        self.job.cancel()
+        fl = self.flip
+        fl["stage"] = "setup"
+        fl["source"] = flipper_db.Database.find_zip(flipper_ir.volumes())
+        self.dirty = True
+
+    def _flip_install(self):
+        fl = self.flip
+        fl.update(stage="install", err=None, progress=None)
+        self.dirty = True
+        stop_event = threading.Event()
+
+        def progress(step, value):
+            shown = (step, int(value))
+            if not stop_event.is_set() and fl.get("progress") != shown:
+                fl["progress"] = shown
+                self.dirty = True
+
+        self.job.start("flip_install", "安装数据库",
+                       lambda: self._irdb().install(fl["source"], progress, stop_event),
+                       stop_event=stop_event)
+
+    def _flip_start(self):
+        """开始接收；从听码页带来的电源键波形直接算第一个键。"""
+        fl = self.flip
+        pending, fl["pending"] = fl.get("pending"), None
+        if pending:
+            self._flip_add(pending)
+        fl["active_at"] = time.time()
+        self._flip_listen()
+
+    def _flip_listen(self):
+        fl = self.flip
+        fl.update(stage="listen", err=None)
+        self.dirty = True
+        stop_event = threading.Event()
+        self.job.start("flip_listen", "等待信号",
+                       lambda: irlearn.capture_auto(20.0, stop_event=stop_event),
+                       stop_event=stop_event)
+
+    def _flip_done(self, kind, result, error):
+        fl = getattr(self, "flip", None)
+        if fl is None or self.screen != "flipper":
+            return
+        if kind == "flip_install":
+            if error:
+                fl["err"] = tr("安装失败：%s") % error
+                self._flip_setup()
+            else:
+                self.toast_show("数据库已就绪", ACCENT, 2.0)
+                self._flip_start()
+            return
+        if error:
+            fl.update(stage="paused", err=error)
+            return
+        timings = (result or {}).get("timings")
+        now = time.time()
+        if timings:
+            # 按住不放时的重复帧不算新按键，也不提示
+            held = now - fl["heard_at"] < 1.0
+            fl["heard_at"] = fl["active_at"] = now
+            self._flip_add(timings, quiet=held)
+        elif now - fl["active_at"] > self.FLIP_IDLE_SEC:
+            fl["stage"] = "paused"
+            return
+        self._flip_listen()
+
+    def _flip_add(self, timings, quiet=False):
+        fl = self.flip
+        code = flipper_db.signature(timings)
+        if code and any(code[0] == c[0] for c in fl["codes"]):
+            if not quiet:
+                self.toast_show("这个键已经录过 · 换一个键", DIM, 1.6)
+            return
+        try:
+            known = bool(code) and bool(self._irdb().search([code]))
+            results = self._irdb().search(fl["codes"] + [code]) if known else []
+        except Exception as exc:  # noqa: BLE001  索引损坏时允许重装，不影响主循环
+            self.toast_show(tr("数据库读取失败：%s") % str(exc)[:40], DANGER, 3.0)
+            return
+        if not known:
+            if not quiet:
+                self.toast_show("数据库里没有这个键 · 换一个键试试", DIM, 2.0)
+            return
+        fl["codes"].append(code)
+        top = results[0]["hits"]
+        fl["left"] = sum(r["hits"] == top for r in results)
+        fl["results"] = [dict(r, label=flipper_db.label(r["path"]),
+                              type=flipper_ir.guess_category(r["path"], ())) for r in results[:60]]
+        fl["sel"] = fl["view"] = 0
+        self.dirty = True
+
+    def _flip_import(self):
+        fl = self.flip
+        entry = fl["results"][fl["sel"]]
+        self.job.cancel()
+        try:
+            data = self._irdb().load(entry["path"])
+        except Exception as exc:  # noqa: BLE001
+            self._import_failed(exc)
+            self._flip_listen()
+            return
+        if self._import_store(data):
+            self.flip = None
+        else:
+            self._flip_listen()
+
+    def _flip_leave(self):
+        self.job.cancel()
+        fl, self.flip = self.flip or {}, None
+        if fl.get("origin") == "match_next" and getattr(self, "match", None):
+            self.go("match_next")
+        else:
+            self.open_types("automatch")
+
+    def _flip_key(self, name, value=1):
+        fl = getattr(self, "flip", None)
+        if fl is None:
+            self.open_home()
+            return
+        if value == 2 and name not in ("4", "5", "UP", "DOWN", "F", "X"):
+            return
+        stage = fl["stage"]
+        if name in ("ESC", "7"):
+            if stage == "install":
+                self._flip_setup()          # 取消安装；旧数据库保持原样
+            elif stage == "setup" and self._irdb().ready():
+                self._flip_start()          # 只是不更新，回到识别
+            else:
+                self._flip_leave()
+            return
+        if stage == "setup":
+            if name in ("6", "ENTER"):
+                self._flip_install()
+            return
+        if stage == "install":
+            return
+        if name == "R":
+            self._flip_setup()
+        elif name == "8":
+            fl.update(codes=[], results=[], left=0, sel=0, view=0, active_at=time.time())
+            self._flip_listen()
+        elif name == "SPACE" or (name == "4" and not fl["results"]):
+            if stage == "paused":
+                fl["active_at"] = time.time()
+                self._flip_listen()
+        elif fl["results"]:
+            rows, last = 5, len(fl["results"]) - 1
+            step = {"4": -1, "UP": -1, "F": -1, "W": -1, "5": 1, "DOWN": 1, "X": 1, "S": 1,
+                    "Z": -rows, "LEFT": -rows, "C": rows, "RIGHT": rows}.get(name)
+            if step:
+                fl["sel"] = max(0, min(last, fl["sel"] + step))
+                fl["view"] = max(0, min(max(fl["view"], fl["sel"] - rows + 1), fl["sel"]))
+                self.dirty = True
+            elif name in ("6", "ENTER"):
+                self._flip_import()
+
+    def _draw_flipper(self, d):
+        fl = getattr(self, "flip", None) or {}
+        stage, results = fl.get("stage"), fl.get("results") or []
+        heard = len(fl.get("codes") or [])
+        right = (tr("%d 个键 · 剩 %d") % (heard, fl["left"])) if results else ""
+        self._header(d, "Flipper 数据库", right)
+        if stage == "setup":
+            source = fl.get("source")
+            self._center_text(d, "需要安装遥控器数据库 Flipper-IRDB", FG, y=42)
+            self._center_text(d, (tr("使用 %s") % os.path.basename(source)) if source
+                              else "从 GitHub 下载约 21 MB，需要联网", ACCENT, y=64)
+            self._center_text(d, "只需一次 · 占用约 30 MB · 之后离线可用", DIM, y=86)
+            if fl.get("err"):
+                self._center_text(d, fl["err"], DANGER, y=110)
+            self._footer(d, ["", "", "安装" if source else "下载", "返回", ""])
+        elif stage == "install":
+            step, value = fl.get("progress") or ("fetch", 0)
+            text = (tr("正在读取数据… %d MB") if step == "fetch" else tr("正在建立索引… %d%%")) % value
+            self._center_text(d, text, ACCENT, y=56)
+            share = min(1.0, value / 21.0) if step == "fetch" else value / 100.0
+            d.rounded_rectangle((40, 74, W - 40, 82), radius=3, fill=CARD, outline=CARD_BORDER)
+            if share > 0.03:
+                d.rounded_rectangle((40, 74, 40 + int((W - 80) * share), 82), radius=3, fill=ACCENT)
+            self._center_text(d, "需要几分钟，请不要关闭应用", DIM, y=104)
+            self._footer(d, ["", "", "", "取消", ""])
+        elif not results:
+            if stage == "paused":
+                self._center_text(d, fl.get("err") or "已停止接收", DANGER if fl.get("err") else FG, y=56)
+                self._center_text(d, "按 4 继续接收", DIM, y=84)
+            else:
+                self._center_text(d, "对准 Zero，短按原遥控器任意键", FG, y=50)
+                self._center_text(d, "再按其他键逐步缩小范围", ACCENT_TXT, y=72)
+                self._center_text(d, "信号源、Netflix 等少见的键最有效", DIM, y=94)
+                if not self._toast_active():
+                    d.text((8, 130), "R 更新数据库 · ESC 返回", font=font(9), fill=DIM, anchor="lm")
+            self._footer(d, ["重听" if stage == "paused" else "", "", "", "返回", ""])
+        else:
+            for n, entry in enumerate(results[fl["view"]:fl["view"] + 5]):
+                y, selected = 24 + n * 20, fl["view"] + n == fl["sel"]
+                full = entry["hits"] == heard
+                if selected:
+                    d.rounded_rectangle((4, y, W - 4, y + 18), radius=3, fill=ACCENT)
+                d.rounded_rectangle((8, y + 2, 34, y + 16), radius=3,
+                                    fill=SEL_TXT if selected else (GREEN_BG if full else CARD))
+                d.text((21, y + 9), "%d/%d" % (entry["hits"], heard), font=font(8, True),
+                       fill=ACCENT if selected else (GREEN if full else DIM), anchor="mm")
+                sub = tr("%d 键") % entry["keys"]
+                if entry["type"] != "自定义":
+                    sub = "%s · %s" % (tr(entry["type"]), sub)
+                room = W - 10 - int(font(8).getlength(sub)) - 8 - 40
+                d.text((W - 10, y + 9), sub, font=font(8), fill="#5a4433" if selected else DIM, anchor="rm")
+                face = font(11, selected)
+                d.text((40, y + 9), clip(face, entry["label"], room), font=face,
+                       fill=SEL_TXT if selected else FG, anchor="lm")
+            if not self._toast_active():
+                d.text((8, 130), "已停止接收 · 空格继续" if stage == "paused"
+                       else "继续按原遥控器缩小范围 · Enter 导入", font=font(9), fill=DIM, anchor="lm")
+            self._footer(d, ["上", "下", "导入", "返回", "重来"])
+        self._toast_bar(d)
 
     def _learn_type_items(self):
         # 顶部放「随手录单键」（吸收官方固件极简录单条优势），下方保留全部整机模板学习
@@ -3350,7 +3732,7 @@ class App:
             out.append({
                 "tag": "整机",
                 "label": t,
-                "sub": "%d 键" % n if n else "自己指定",
+                "sub": tr("%d 键") % n if n else "自己指定",
                 "kind": "learntype",
             })
         return out
@@ -3445,7 +3827,7 @@ class App:
                     irlearn.play(freq=freq, timings=timings)
                 self.toast = ("已试发 · 确认电器有反应", time.time() + 1.8, ACCENT)
             except Exception as exc:  # noqa: BLE001
-                self.toast = ("试发失败: %s" % str(exc)[:36], time.time() + 2.5, DANGER)
+                self.toast = (tr("试发失败: %s") % str(exc)[:36], time.time() + 2.5, DANGER)
             finally:
                 self._add_sending(-1)
 
@@ -3470,7 +3852,7 @@ class App:
                     "kind": "learned",
                     "id": name,
                     "label": name.replace("自学·", ""),
-                    "sub": "自学 %d键" % nkeys,
+                    "sub": tr("自学 %d键") % nkeys,
                 })
         except Exception:
             pass
@@ -3509,14 +3891,14 @@ class App:
             else:
                 irlearn.store_key(raw, ql["timings"], ql["freq"], rem["id"])
         except Exception as exc:
-            self.toast_show("补录失败 · 6 重试 %s" % str(exc)[:26], DANGER, 2.2)
+            self.toast_show(tr("补录失败 · 6 重试 %s") % str(exc)[:26], DANGER, 2.2)
             return
         self.qlearn = None
         if ql.get("direct"):
             self.go("remote")
         else:
             self.open_my_learned()
-        self.toast_show("已补录到「%s」的%s键" % (rem["label"][:10], label), ACCENT, 2.4)
+        self.toast_show(tr("已补录到「%s」的%s键") % (rem["label"][:10], label), ACCENT, 2.4)
 
     def _qlearn_key(self, name, value=1):
         ql = getattr(self, "qlearn", None)
@@ -3611,9 +3993,9 @@ class App:
                     )
                     self.qlearn = None
                     self.open_my_learned()
-                    self.toast_show("已存快捷单键「%s」" % saved_name[:14], ACCENT, 2.2)
+                    self.toast_show(tr("已存快捷单键「%s」") % saved_name[:14], ACCENT, 2.2)
                 except Exception as exc:  # noqa: BLE001
-                    self.toast_show("保存失败: %s" % str(exc)[:32], DANGER, 2.2)
+                    self.toast_show(tr("保存失败: %s") % str(exc)[:32], DANGER, 2.2)
             elif len(name) == 1 and name.isalnum() and len(ql["custom"]) < 12:
                 ql["custom"] += name.upper() if name.isalpha() and not ql["custom"] else name.lower()
                 self.dirty = True
@@ -3642,7 +4024,8 @@ class App:
                     return
                 else:
                     tname = (irlearn.remote_meta(rem["id"]).get("type") or "电视")
-                    ql["keys"] = [(k, k) for k in (irlearn.keys_for(tname) or ["电源", "音量+", "音量-", "自定义1"])]
+                    have = {ir_label(k): k for k, _ in irlearn.remote_keys(rem["id"])}
+                    ql["keys"] = [(have.get(k, k), k) for k in (irlearn.keys_for(tname) or ["电源", "音量+", "音量-", "自定义1"])]
                 ql["key_sel"] = 0
                 ql["stage"] = "pick_key"
                 self.dirty = True
@@ -3678,34 +4061,34 @@ class App:
                 try:
                     irlearn.restore_override(rem["id"], raw, ql["key_names"])
                 except OSError as exc:
-                    self.toast_show("还原失败 %s" % str(exc)[:26], DANGER, 2.2)
+                    self.toast_show(tr("还原失败 %s") % str(exc)[:26], DANGER, 2.2)
                     return
                 self.qlearn = None
                 self.go("remote")
-                self.toast_show("「%s」已还原" % label, ACCENT, 2.0)
+                self.toast_show(tr("「%s」已还原") % label, ACCENT, 2.0)
 
     def _draw_qlearn(self, d):
         ql = getattr(self, "qlearn", None) or {}
         stage = ql.get("stage") or "waiting"
         direct = ql.get("direct")
-        title = "补录 · %s" % ql["keys"][ql["key_sel"]][1] if direct else "随手录单键"
+        title = tr("补录 · %s") % ql["keys"][ql["key_sel"]][1] if direct else "随手录单键"
         if stage in ("waiting", "paused"):
             rem = ql.get("remain")
-            status = ("%d 秒" % rem) if rem is not None else "等待信号"
+            status = (tr("%d 秒") % rem) if rem is not None else "等待信号"
             self._header(d, title, "已暂停" if stage == "paused" else status, ACCENT)
             self._center_text(d, "已停止接收" if stage == "paused" else "对准红外接收窗按一下原遥控器按键", FG, y=56)
             self._center_text(d, ql.get("err") or "任何红外遥控器都能录 · 录完再选去向",
                               DANGER if ql.get("err") else DIM, y=82)
             self._footer(d, ["重录", "", "", "返回", ""])
         elif stage == "captured":
-            self._header(d, title + " · 已录到", "%d段" % len(ql.get("timings") or []), GREEN)
+            self._header(d, title + tr(" · 已录到"), tr("%d段") % len(ql.get("timings") or []), GREEN)
             self._center_text(d, ql.get("desc") or "已捕获原始波形", ACCENT, y=54)
-            prompt = "保存到当前键" if direct else "选择保存去向"
-            self._center_text(d, "按 5 试发验证电器反应 · 按 6 " + prompt, DIM, y=82)
+            prompt = tr("保存到当前键") if direct else tr("选择保存去向")
+            self._center_text(d, tr("按 5 试发验证电器反应 · 按 6 ") + prompt, DIM, y=82)
             self._footer(d, ["重录", "试发", "保存" if direct else "选去向", "返回", ""])
         elif stage == "restore":
             self._header(d, "恢复原码", "", DANGER)
-            self._center_text(d, clip(font(12), title, 286), FG, y=44)
+            self._center_text(d, title, FG, y=44)
             self._center_text(d, "将删除此键的补录波形", DANGER, y=72)
             self._center_text(d, "按 6 确认还原 · 按 7 取消", DIM, y=98)
             self._footer(d, ["", "", "还原", "取消", ""])
@@ -3807,10 +4190,10 @@ class App:
         try:
             name = resume or irlearn.new_remote(type_name)
         except Exception as exc:
-            self.toast_show("无法新建 · %s" % str(exc)[:26], DANGER, 2.4)
+            self.toast_show(tr("无法新建 · %s") % str(exc)[:26], DANGER, 2.4)
             return
         keys = irlearn.keys_for(type_name)
-        used = {k for k, _ in irlearn.remote_keys(name)} if resume else set()
+        used = {ir_label(k) for k, _ in irlearn.remote_keys(name)} if resume else set()
         first_key = next((k for k in keys if k not in used), None)
         if not first_key:
             self.toast_show("这套的键都学完了", FG, 2.0)
@@ -3827,7 +4210,7 @@ class App:
             self.learn["freq"] = irlearn.guess_frequency(pre_power)
             self.learn_advance()
             if self.learn and self.learn["stage"] == "waiting":
-                self.toast_show("已带入「%s」键 · 继续录下一键" % first_key, ACCENT, 2.0)
+                self.toast_show(tr("已带入「%s」键 · 继续录下一键") % first_key, ACCENT, 2.0)
             return
         self.learn_capture()
 
@@ -3897,7 +4280,7 @@ class App:
             exclude.add(lr["key"])
         lr["next_key"] = self._learn_next_key(exclude)
         lr["advance_at"] = time.time() + 1.2      # 跟读：停 1.2 秒自动存并跳到下一个
-        self.toast_show("收到 %s" % lr["desc"], FG, 1.2)
+        self.toast_show(tr("收到 %s") % lr["desc"], FG, 1.2)
 
     def _learn_send(self, timings, freq):
         key_name = (getattr(self, "learn", None) or {}).get("key") or "当前键"
@@ -3908,9 +4291,9 @@ class App:
                 # 试发与「我的遥控器」共用同一底层与发送锁；失败时绝不提示成功。
                 with self.send_lock:
                     irlearn.play(freq or 38000, list(timings))
-                self.toast_show("已试发：%s" % key_name, ACCENT, 1.2)
+                self.toast_show(tr("已试发：%s") % key_name, ACCENT, 1.2)
             except Exception as exc:  # noqa: BLE001
-                self.toast_show("试发失败：%s" % str(exc)[:26], DANGER, 3.0)
+                self.toast_show(tr("试发失败：%s") % str(exc)[:26], DANGER, 3.0)
             finally:
                 self._add_sending(-1)
 
@@ -3958,7 +4341,7 @@ class App:
             irlearn.store_key(lr["key"], lr["timings"],
                               lr.get("freq") or 38000, self.LEARN_REMOTE)
         except Exception as exc:  # noqa: BLE001
-            lr["err"] = "保存失败：%s" % str(exc)[:26]
+            lr["err"] = tr("保存失败：%s") % str(exc)[:26]
             lr["stage"] = "save_failed"
             lr["advance_at"] = 0.0
             self.toast = None
@@ -3987,7 +4370,7 @@ class App:
         """按 KEY_NAMES 顺序挑下一个还没录、也没被跳过的键名。"""
         lr = getattr(self, "learn", None) or {}
         try:
-            used = {k for k, _ in irlearn.remote_keys(self.LEARN_REMOTE)}
+            used = {ir_label(k) for k, _ in irlearn.remote_keys(self.LEARN_REMOTE)}
         except Exception:
             used = set()
         for k in self._learn_keys():
@@ -4053,17 +4436,17 @@ class App:
             learned = len(irlearn.remote_keys(self.LEARN_REMOTE))
         except Exception:
             learned = 0
-        self._header(d, "学习遥控器", ("%d 键" % learned) if learned else "")
+        self._header(d, "学习遥控器", (tr("%d 键") % learned) if learned else "")
         stage = lr.get("stage")
         if stage in ("paused", "save_failed"):
-            self._center_text(d, clip(font(12), lr.get("err") or "", 280), DANGER, y=40)
+            self._center_text(d, lr.get("err") or "", DANGER, y=40)
             key = lr.get("key") or ""
             if stage == "paused":
-                self._center_text(d, "「%s」接收已暂停" % key, FG, y=68)
+                self._center_text(d, tr("「%s」接收已暂停") % key, FG, y=68)
                 self._center_text(d, "4 继续 · 7 重录 · 8 退出", DIM, y=98)
                 self._footer(d, ["继续", "跳过", "结束", "重录", "退出"])
             else:
-                self._center_text(d, "「%s」波形仍在 · 按 6 重试" % key, FG, y=68)
+                self._center_text(d, tr("「%s」波形仍在 · 按 6 重试") % key, FG, y=68)
                 self._center_text(d, "重录或退出将放弃这次波形", DIM, y=98)
                 self._footer(d, ["试发", "", "重试", "重录", "退出"])
             self._toast_bar(d)
@@ -4084,28 +4467,28 @@ class App:
                 self._footer(d, ["", "", "保存", "", "返回"])
                 self._toast_bar(d)
                 return
-            d.text((W // 2, 34), "请按「%s」键" % key_now, font=font(15, True),
+            d.text((W // 2, 34), tr("请按「%s」键") % key_now, font=font(15, True),
                    fill=ACCENT, anchor="mm")
-            self._center_text(d, "对准设备 · 第 %d/%d 个" % (idx, total), DIM, y=58)
+            self._center_text(d, tr("对准设备 · 第 %d/%d 个") % (idx, total), DIM, y=58)
             remain = lr.get("remain")
             if remain is None:
                 self._center_text(d, "正在听…", FG, y=80)
             else:
-                self._center_text(d, "正在听… %d 秒" % int(remain + 0.99), FG, y=80)
+                self._center_text(d, tr("正在听… %d 秒") % int(remain + 0.99), FG, y=80)
             if lr.get("retries"):
-                self._center_text(d, "已重听 %d 次" % int(lr["retries"]), DIM, y=98)
+                self._center_text(d, tr("已重听 %d 次") % int(lr["retries"]), DIM, y=98)
             hint = "8 返回"
         elif stage == "captured":
-            d.text((W // 2, 40), "识别成功「%s」" % (lr.get("key") or ""),
+            d.text((W // 2, 40), tr("识别成功「%s」") % (lr.get("key") or ""),
                    font=font(14, True), fill=FG, anchor="mm")
             self._center_text(d, lr.get("desc") or "", DIM, y=64)
             nxt = lr.get("next_key") or ""
             if nxt:
-                self._center_text(d, "下一个：%s" % nxt, ACCENT, y=86)
+                self._center_text(d, tr("下一个：%s") % nxt, ACCENT, y=86)
             hint = "4 试发 · 7 重录 · 8 返回"
         elif stage == "saved":
             self._center_text(d, "已存进码库", FG, y=44)
-            self._center_text(d, "接着录「%s」" % (lr.get("key") or ""), ACCENT, y=70)
+            self._center_text(d, tr("接着录「%s」") % (lr.get("key") or ""), ACCENT, y=70)
             hint = "7 继续录 · 8 返回"
         else:
             self._center_text(d, lr.get("err") or "还没收到信号", DIM, y=44)
@@ -4136,7 +4519,7 @@ class App:
             n = 0
         if n:
             head = "学习完成" if completed else "已保存"
-            self.toast_show("%s「%s」· %d 键" % (head, name, n), FG, 2.6)
+            self.toast_show(tr("%s「%s」· %d 键") % (head, name, n), FG, 2.6)
         else:
             try:
                 irlearn.delete_remote(name)
@@ -4181,7 +4564,7 @@ class App:
                 "tag": "自学",
                 "category": cat,
                 "label": name.replace("自学·", ""),
-                "sub": "%d 键" % nkeys,
+                "sub": tr("%d 键") % nkeys,
                 "kind": "learned",
                 "data": name,
             })
@@ -4246,9 +4629,9 @@ class App:
             try:
                 with self.send_lock:
                     irlearn.play(freq=freq, timings=timings)
-                self.toast = ("已发送 %s" % name[:16], time.time() + 1.6, ACCENT)
+                self.toast = (tr("已发送 %s") % name[:16], time.time() + 1.6, ACCENT)
             except Exception as exc:  # noqa: BLE001
-                self.toast = ("发送失败: %s" % str(exc)[:36], time.time() + 2.6, DANGER)
+                self.toast = (tr("发送失败: %s") % str(exc)[:36], time.time() + 2.6, DANGER)
             finally:
                 self._add_sending(-1)
 
@@ -4270,11 +4653,11 @@ class App:
             if getattr(self, "_del_ask", None) != ask_key or now > getattr(self, "_del_at", 0):
                 self._del_ask = ask_key
                 self._del_at = now + 3.0
-                self.toast_show("再按一次 8 删除单键「%s」" % sname[:14], DANGER, 3.0)
+                self.toast_show(tr("再按一次 8 删除单键「%s」") % sname[:14], DANGER, 3.0)
                 return
             self._del_ask = None
             if irlearn.delete_single(sname):
-                self.toast_show("已删除「%s」" % sname[:14], FG, 2.0)
+                self.toast_show(tr("已删除「%s」") % sname[:14], FG, 2.0)
                 self.open_my_learned(keep_tab=True)
             return
         if kind != "saved_model":
@@ -4286,11 +4669,11 @@ class App:
         if getattr(self, "_del_ask", None) != ask_key or now > getattr(self, "_del_at", 0):
             self._del_ask = ask_key
             self._del_at = now + 3.0
-            self.toast_show("再按一次 8 删除「%s」" % label[:16], DANGER, 3.0)
+            self.toast_show(tr("再按一次 8 删除「%s」") % label[:16], DANGER, 3.0)
             return
         self._del_ask = None
         if self.delete_favorite(mid):
-            self.toast_show("已删除「%s」" % label[:16], FG, 2.0)
+            self.toast_show(tr("已删除「%s」") % label[:16], FG, 2.0)
             self.open_my_learned(keep_tab=True)
             self.sel = min(self.sel, max(0, len(self.items) - 1))
             self.dirty = True
@@ -4316,21 +4699,31 @@ class App:
         self.model = None
         _have = [k for k, _ in keys]
         _cat = None
+        _meta = {}
         try:
             _meta = irlearn.remote_meta(name) or {}
             _cat = _meta.get("type") or None
-            _plan = list(irlearn.keys_for(_cat or ""))
+            # 导入的遥控器只显示文件里真有的键
+            _plan = [] if _meta.get("imported") else list(irlearn.keys_for(_cat or ""))
         except Exception:
             _plan = []
         _all = list(_have)
         for _k in _plan:
             if _k not in _all:
                 _all.append(_k)
+        self._learned_imported = bool(_meta.get("imported"))
+        self._learned_freqs = dict(_meta.get("freqs") or {})
+        self._learned_alt = dict(_meta.get("alt") or {})
         self.category = _cat
         self.remote_keys_all = list(_all)
         self.layout_mode, self.footer_slots, self.ir_keys = prepare_remote_view(
             _all, category=_cat, footer_names=_have
         )
+        if _meta.get("imported"):
+            # 频道键、重复功能键默认不进网格；导入的键必须都能按到
+            self.footer_slots = [(lbl if key else "", key) for lbl, key in self.footer_slots]
+            shown = set(self.ir_keys) | {key for _lbl, key in self.footer_slots}
+            self.ir_keys = list(self.ir_keys) + [k for k in _have if k not in shown]
         self.grid_sel = default_grid_selection(self.ir_keys, mode=self.layout_mode)
         _lbl = dict(keys)
         self.group = {"kind": "learned", "keysetids": list(range(len(_all))),
@@ -4341,10 +4734,16 @@ class App:
     def _send_learned(self, name):
         timings = self._learned_keys.get(name)
         if not timings:
-            self.toast_show("这套没录「%s」" % name, DIM, 1.4)
+            self.toast_show(tr("这套没录「%s」") % name, DIM, 1.4)
             return
-        freq = self._learned_freq or 38000
-        label = name
+        freq = getattr(self, "_learned_freqs", {}).get(name) or self._learned_freq or 38000
+        alternate = getattr(self, "_learned_alt", {}).get(name)
+        if alternate:
+            # RC5/RC6 每次按键翻转 toggle 位，否则电器会把连按当成一直按住
+            self._learned_toggle = not getattr(self, "_learned_toggle", False)
+            if self._learned_toggle:
+                timings = alternate
+        label = ir_label(name)
         self._add_sending(1)
 
         def runner():
@@ -4352,10 +4751,10 @@ class App:
                 # 与在线码共用一把锁：快速连按时串行写入，不并发写 /dev/lirc0。
                 with self.send_lock:
                     irlearn.play(freq, timings)
-                self.toast = ("已发送 %s · %d 段" % (label, len(timings)),
+                self.toast = (tr("已发送 %s · %d 段") % (label, len(timings)),
                               time.time() + 1.6, ACCENT)
             except Exception as exc:  # noqa: BLE001
-                self.toast = ("发送失败: %s" % str(exc)[:42], time.time() + 3.0, DANGER)
+                self.toast = (tr("发送失败: %s") % str(exc)[:42], time.time() + 3.0, DANGER)
             finally:
                 self._add_sending(-1)
 
@@ -4370,11 +4769,11 @@ class App:
         if getattr(self, "_del_ask", None) != name or now > getattr(self, "_del_at", 0):
             self._del_ask = name
             self._del_at = now + 3.0
-            self.toast_show("再按一次 8 删除「%s」" % name[:16], DANGER, 3.0)
+            self.toast_show(tr("再按一次 8 删除「%s」") % name[:16], DANGER, 3.0)
             return
         self._del_ask = None
         if irlearn.delete_remote(name):
-            self.toast_show("已删除「%s」" % name[:16], FG, 2.0)
+            self.toast_show(tr("已删除「%s」") % name[:16], FG, 2.0)
             if self.screen == "mylearned":
                 self.open_my_learned()
             else:
@@ -4511,8 +4910,8 @@ class App:
             cands = []
             for b in picked:
                 try:
-                    tr = miir.brand_tree(devid, b["brandid"])
-                    cands.extend(self._score_groups_deep(timings, tr.get("groups") or [], b, limit=4))
+                    tree = miir.brand_tree(devid, b["brandid"])
+                    cands.extend(self._score_groups_deep(timings, tree.get("groups") or [], b, limit=4))
                 except Exception:
                     continue
             cands.sort(key=lambda x: -x[0])
@@ -4534,18 +4933,18 @@ class App:
             return
         self.brand = brand
         mt["stage"] = "scanning"
-        mt["scan_label"] = "正在比对 %s…" % brand["name"]
+        mt["scan_label"] = tr("正在比对 %s…") % brand["name"]
         self.go("match")
 
         def worker():
-            tr = miir.brand_tree(dev["deviceid"], brand["brandid"])
-            groups = tr.get("groups") or []
+            tree = miir.brand_tree(dev["deviceid"], brand["brandid"])
+            groups = tree.get("groups") or []
             cands = self._score_groups_deep(timings, groups, brand, limit=8)
             cands.sort(key=lambda x: -x[0])
             if cands:
                 return {"err": None, "cands": cands[:8], "desc": mt.get("desc", ""),
                         "timings": timings}
-            return {"err": "%s 里没找到相同波形" % brand["name"], "cands": [],
+            return {"err": tr("%s 里没找到相同波形") % brand["name"], "cands": [],
                     "desc": mt.get("desc", ""), "timings": timings, "need_brand": True}
 
         self.job.start("match", "比对品牌", worker)
@@ -4709,9 +5108,9 @@ class App:
         mt.setdefault("tested_keys", set()).add(cur_key)
         if best_bucket is not None and best_sc >= App.MATCH_MIN:
             mt["candidates"] = list(best_bucket.get("cands") or [])
-            self.toast_show("命中「%s」· 剩 %d 套" % (ir_label(cur_key), len(mt["candidates"])), ACCENT, 1.8)
+            self.toast_show(tr("命中「%s」· 剩 %d 套") % (ir_label(cur_key), len(mt["candidates"])), ACCENT, 1.8)
         else:
-            self.toast_show("「%s」波形未区分 · 换下一个键" % ir_label(cur_key), DIM, 1.8)
+            self.toast_show(tr("「%s」波形未区分 · 换下一个键") % ir_label(cur_key), DIM, 1.8)
         self._match_refine_next_key(mt)
 
     def _match_refine_to_emit(self):
@@ -4837,7 +5236,7 @@ class App:
             self.dirty = True
             return
         if name in ("5", "DOWN", "X", "S"):
-            self.match_next_sel = min(2, self.match_next_sel + 1)
+            self.match_next_sel = min(3, self.match_next_sel + 1)
             self.dirty = True
             return
         if name in ("6", "ENTER"):
@@ -4847,6 +5246,8 @@ class App:
                 if self.device:
                     self._match_pick_brand = True
                     self.open_brands(self.device)
+            elif self.match_next_sel == 3:
+                self.open_flipper_match(mt.get("timings"), origin="match_next")
             else:
                 dev_name = (self.device or {}).get("name") or "电视"
                 pre = mt.get("timings")
@@ -4856,16 +5257,16 @@ class App:
         mt = getattr(self, "match", None) or {}
         cands = mt.get("cands") or []
         dev_name = (self.device or {}).get("name") or ""
-        title = ("按键识码 · %s" % dev_name) if dev_name else "按键识码"
+        title = (tr("按键识码 · %s") % dev_name) if dev_name else "按键识码"
         if mt.get("stage") == "listen":
             rem = mt.get("remain")
-            right = ("%d 秒" % rem) if rem is not None else "等待信号"
+            right = (tr("%d 秒") % rem) if rem is not None else "等待信号"
         elif mt.get("stage") in ("scanning", "refine_load"):
             right = "比对中…"
         elif mt.get("stage") == "refine_listen":
-            right = "剩 %d 套" % len(mt.get("candidates") or [])
+            right = tr("剩 %d 套") % len(mt.get("candidates") or [])
         else:
-            right = ("%d 个像" % len(cands)) if cands else ""
+            right = (tr("%d 个像") % len(cands)) if cands else ""
         self._header(d, title, right)
         if mt.get("stage") == "refine_load":
             self._center_text(d, "电源已匹配 · 正在分析区分键…", ACCENT, y=68)
@@ -4874,8 +5275,8 @@ class App:
         elif mt.get("stage") == "refine_listen":
             klabel = ir_label(mt.get("cur_key") or "ok")
             rem = mt.get("remain")
-            self._center_text(d, "再按原遥控器【%s】键" % klabel, ACCENT, y=46)
-            sub_msg = ("等待信号 %d 秒…" % rem) if rem is not None else "对准红外接收窗按一下"
+            self._center_text(d, tr("再按原遥控器【%s】键") % klabel, ACCENT, y=46)
+            sub_msg = (tr("等待信号 %d 秒…") % rem) if rem is not None else "对准红外接收窗按一下"
             self._center_text(d, mt.get("err") or sub_msg, DANGER if mt.get("err") else FG, y=72)
             self._center_text(d, "该键失灵？按 5 改用发射测试精筛", DIM, y=98)
             self._footer(d, ["重听", "改发射测", "手动测", "", "返回"])
@@ -4914,12 +5315,12 @@ class App:
                 if len(entry) >= 5:
                     score, idx, g, binfo, _gs = entry
                     bname = (binfo or {}).get("name") or ""
-                    label = ("%s · 方案 %d" % (bname, idx + 1)) if bname else ("方案 %d" % (idx + 1))
+                    label = (tr("%s · 方案 %d") % (bname, idx + 1)) if bname else (tr("方案 %d") % (idx + 1))
                 else:
                     score, idx = entry
                     g = self.groups[idx]
-                    label = "方案 %d" % (idx + 1)
-                sub = "状态型" if g.get("kind") == "state" else "%d 码" % len(g["keysetids"])
+                    label = tr("方案 %d") % (idx + 1)
+                sub = "状态型" if g.get("kind") == "state" else tr("%d 码") % len(g["keysetids"])
                 d.text((10, y + row_h // 2 - 1), clip(font(11, True), label, 180),
                        font=font(11, True), fill=fill, anchor="lm")
                 d.text((W - 10, y + row_h // 2 - 1), "%d%%" % score,
@@ -4933,18 +5334,19 @@ class App:
         mt = getattr(self, "match", None) or {}
         dev_name = (self.device or {}).get("name") or ""
         t = mt.get("timings") or []
-        self._header(d, ("按键识码 · %s" % dev_name) if dev_name else "按键识码",
-                     "已收 %d 段" % len(t))
+        self._header(d, (tr("按键识码 · %s") % dev_name) if dev_name else "按键识码",
+                     tr("已收 %d 段") % len(t))
         d.rounded_rectangle((6, 24, W - 6, 44), radius=4, fill=ACCENT_SOFT, outline="#55321e")
         d.text((12, 34), "本地缓存未命中 · 已保留波形（无需重按）",
                font=font(9), fill=ACCENT_TXT, anchor="lm")
         hot_names = "/".join(HOT_BRANDS.get(dev_name, [])[:4]) or "热门品牌"
         opts = [
-            ("bolt", "扫%s热门前 5 品牌" % (dev_name or ""), hot_names),
+            ("bolt", tr("扫%s热门前 5 品牌") % (dev_name or ""), hot_names),
             ("wave", "选指定品牌在线比对", "支持拼音首字母秒搜"),
             ("rec", "改用「学习遥控器」", "直接带入刚录的电源键"),
+            ("star", "Flipper 数据库", "离线 · 多按几个键识别"),
         ]
-        top, row_h = 50, 24
+        top, row_h = 47, 19
         for idx, (icon, title, sub) in enumerate(opts):
             y = top + idx * row_h
             sel = (idx == self.match_next_sel)
@@ -4969,14 +5371,14 @@ class App:
         bname = (self.brand or {}).get("name") or ""
         dname = (self.device or {}).get("name") or ""
         total = len(self.groups)
-        self._header(d, "自动试码 · %s %s" % (bname, dname), "%d/%d" % (total, total))
+        self._header(d, tr("自动试码 · %s %s") % (bname, dname), "%d/%d" % (total, total))
         d.rounded_rectangle((6, 24, W - 6, 44), radius=4, fill="#2b141c", outline="#5a2433")
-        d.text((12, 34), "%d 套方案都试过了，设备没反应" % total,
+        d.text((12, 34), tr("%d 套方案都试过了，设备没反应") % total,
                font=font(9, True), fill=DANGER, anchor="lm")
         opts = [
             ("改用「按键识码」", "手头有原遥控器 · 找全套码"),
             ("改用「学习遥控器」", "直接录原遥控器按键"),
-            ("手动挑方案 / 换品牌", "查看全部 %d 套方案" % total),
+            ("手动挑方案 / 换品牌", tr("查看全部 %d 套方案") % total),
         ]
         top, row_h = 50, 24
         for idx, (title, sub) in enumerate(opts):
@@ -4992,7 +5394,7 @@ class App:
             d.text((12, y + (row_h - 3) / 2), title, font=font(11, sel), fill=fg, anchor="lm")
             d.text((W - 12, y + (row_h - 3) / 2), sub, font=font(8), fill=sc, anchor="rm")
         if not self._toast_active():
-            d.text((8, 130), "已保留类目「%s」· 不用重新选" % (dname or "当前"),
+            d.text((8, 130), tr("已保留类目「%s」· 不用重新选") % (dname or "当前"),
                    font=font(9), fill=DIM, anchor="lm")
         self._footer(d, ["上", "下", "确定", "返回", ""])
         self._toast_bar(d)
@@ -5002,7 +5404,7 @@ class App:
         stage = st.get("stage") or "power"
         bname = (self.brand or {}).get("name") or ""
         dname = (self.device or {}).get("name") or ""
-        head_title = ("配对 · %s %s" % (bname, dname)).strip()
+        head_title = (tr("配对 · %s %s") % (bname, dname)).strip()
 
         if stage in ("loading_power", "loading_refine"):
             self._header(d, head_title, "准备中…")
@@ -5016,8 +5418,8 @@ class App:
         if stage == "verify":
             idx = st["i"]
             btn_key = clip(font(13, True), ir_label(st["cur_key"]), 112)
-            self._header(d, head_title, "待验证 %d/%d" % (idx + 1, len(st["candidates"])))
-            sub_top = "方案 %s · 试发常用键，确认有响应再保存" % self._short_mid(st["candidates"][idx]["kid"])
+            self._header(d, head_title, tr("待验证 %d/%d") % (idx + 1, len(st["candidates"])))
+            sub_top = tr("方案 %s · 试发常用键，确认有响应再保存") % self._short_mid(st["candidates"][idx]["kid"])
             footer = ["换键", "试发", "保存", "无响应", "退出"]
             tip = "4 换按键 · TAB 换方案 · 8 退出不保存"
         elif stage == "refine":
@@ -5026,7 +5428,7 @@ class App:
             key_lbl = ir_label(st.get("cur_key") or "")
             right = "%s %d/%d" % (key_lbl, min(bidx + 1, len(buckets)), max(1, len(buckets)))
             self._header(d, head_title, right)
-            sub_top = "电源已命中 · 剩 %d 套候选 · 测试「%s」" % (
+            sub_top = tr("电源已命中 · 剩 %d 套候选 · 测试「%s」") % (
                 len(st.get("candidates") or []), key_lbl
             )
             btn_key = key_lbl
@@ -5043,7 +5445,7 @@ class App:
                 btn_key = "开机" if st.get("ac_toggle", 0) == 0 else "关机"
             right = "%s %d/%d" % (btn_key, n, total)
             self._header(d, head_title, right)
-            sub_top = "对准设备，按 Enter / 5 测试「%s」" % btn_key
+            sub_top = tr("对准设备，按 Enter / 5 测试「%s」") % btn_key
             footer = ["上一步", "发射", "有响应", "无响应", "退出"]
             tip = "设备若被唤醒/关机，可再按 5 确认 · 再选有/无响应"
 
@@ -5061,20 +5463,20 @@ class App:
         bx0, by0, bx1, by1 = 42, 48, W - 42, 84
         if firing:
             d.rounded_rectangle((bx0, by0, bx1, by1), radius=8, fill=ACCENT)
-            d.text((W // 2, 66), "正在发射「%s」…" % btn_key, font=font(13, True),
+            d.text((W // 2, 66), tr("正在发射「%s」…") % btn_key, font=font(13, True),
                    fill=SEL_TXT, anchor="mm")
         elif sent > 0:
             d.rounded_rectangle((bx0, by0, bx1, by1), radius=8, fill=ACCENT_SOFT, outline=ACCENT)
             if stage == "power" and cur_g.get("kind") == "state":
                 action = "开机" if st["ac_toggle"] else "关机"
-                sent_text = "已发「%s」· 再按发「%s」" % (action, btn_key)
+                sent_text = tr("已发「%s」· 再按发「%s」") % (action, btn_key)
             else:
-                sent_text = "已发「%s」(%d次) · 再按重发" % (btn_key, sent)
+                sent_text = tr("已发「%s」(%d次) · 再按重发") % (btn_key, sent)
             d.text((W // 2, 66), clip(font(12, True), sent_text, W - 96),
                    font=font(12, True), fill=ACCENT_TXT, anchor="mm")
         else:
             d.rounded_rectangle((bx0, by0, bx1, by1), radius=8, fill=ACCENT)
-            d.text((W // 2, 66), "按 Enter / 5 发射「%s」" % btn_key,
+            d.text((W // 2, 66), tr("按 Enter / 5 发射「%s」") % btn_key,
                    font=font(13, True), fill=SEL_TXT, anchor="mm")
 
         if st.get("err"):
@@ -5103,12 +5505,13 @@ class App:
             "types": type_titles.get(getattr(self, "flow", "manual"), "选择设备类目"),
             "mylearned": "我的遥控器",
             "learntypes": "学习 · 选类目",
+            "import": "导入",
             "brands": "选择品牌",
             "groups": "选择方案",
         }
         right = ""
         if self.job.running:
-            right = self.job.label + "." * (int(time.time() * 3) % 4)
+            right = tr(self.job.label) + "." * (int(time.time() * 3) % 4)
         elif self.items:
             right = "%d/%d" % (min(self.sel + 1, len(self.items)), len(self.items))
         title = titles.get(self.screen, "")
@@ -5116,8 +5519,10 @@ class App:
             title = "%s · %s" % (title, self.device["name"])
         elif self.screen == "groups" and self.brand:
             title = "%s · %s" % (title, self.brand["name"])
+        elif self.screen == "import":
+            title = "%s · %s" % (tr(title), os.path.basename(self._import_path) or "/")
         if self.screen == "brands" and self.query:
-            title = "筛选：%s · %s" % (self.query.upper(), (self.device or {}).get("name") or "")
+            title = tr("筛选：%s · %s") % (self.query.upper(), (self.device or {}).get("name") or "")
         self._header(d, title, right, ACCENT if self.query and self.screen == "brands" else FG)
 
         rows, top = 6, 24
@@ -5127,7 +5532,7 @@ class App:
             cur_tab = getattr(self, "my_tab", 0)
             tx = 6
             for ti, tname in enumerate(tabs):
-                tw = max(28, int(font(9, ti == cur_tab).getlength(tname)) + 10)
+                tw = max(28, int(font(9, ti == cur_tab).getlength(tr(tname))) + 10)
                 if tx + tw > W - 6:
                     break
                 active = (ti == cur_tab)
@@ -5143,21 +5548,21 @@ class App:
             d.rounded_rectangle((6, 23, W - 6, 38), radius=4, fill=CARD,
                                 outline=ACCENT if tq else CARD_BORDER)
             if tq:
-                d.text((12, 30), "搜：%s_" % tq.upper(), font=font(10, True),
+                d.text((12, 30), tr("搜：%s_") % tq.upper(), font=font(10, True),
                        fill=ACCENT, anchor="lm")
-                d.text((W - 12, 30), "%d 项" % len(self.items), font=font(8),
+                d.text((W - 12, 30), tr("%d 项") % len(self.items), font=font(8),
                        fill=DIM, anchor="rm")
             else:
                 d.text((12, 30), "搜品牌或类目…（直接打字，如 tcl / kt）",
                        font=font(9), fill=DIM, anchor="lm")
         if not self.items:
             if self.job.running:
-                self._center_text(d, self.job.label + "…")
+                self._center_text(d, tr(self.job.label) + "…")
             elif self.error:
                 self._center_text(d, self._error_headline(), DANGER, 74)
                 self._center_text(d, self._error_hint(), DIM, 94)
             elif self.screen == "brands" and self.searching and self.query:
-                self._center_text(d, "没有匹配「%s」的品牌" % self.query, DANGER, 76)
+                self._center_text(d, tr("没有匹配「%s」的品牌") % self.query, DANGER, 76)
                 self._center_text(d, "退格删字 · 返回键退出搜索", DIM, 96)
             else:
                 self._center_text(d, "码库里没有可用方案" if self.screen == "groups"
@@ -5185,9 +5590,9 @@ class App:
                 tag = item["tag"]
                 if selected:
                     chip_fill, chip_txt = SEL_TXT, ACCENT
-                elif tag == "在线":
+                elif tag in ("在线", "目录"):
                     chip_fill, chip_txt = CYAN_BG, CYAN
-                elif tag == "单键":
+                elif tag in ("单键", "U盘"):
                     chip_fill, chip_txt = "#2e2212", "#ffb454"
                 elif tag == "类目":
                     chip_fill, chip_txt = CYAN_BG, CYAN
@@ -5196,20 +5601,28 @@ class App:
                 else:
                     chip_fill, chip_txt = GREEN_BG, GREEN
                 d.rounded_rectangle((8, y + 2, 34, y + row_h - 3), radius=3, fill=chip_fill)
-                d.text((21, y + row_h / 2), tag, font=font(8, True), fill=chip_txt, anchor="mm")
+                d.text((21, y + row_h / 2), i18n.tr_chip(tag), font=font(8, True), fill=chip_txt, anchor="mm")
                 label_x = 40
             elif item.get("hot"):
                 # 「热」小标：置顶的热门品牌，选中行用深底反白保证对比度
                 chip_fill = SEL_TXT if selected else "#2a1d14"
                 chip_txt = ACCENT if selected else "#ff9a6a"
                 d.rounded_rectangle((8, y + 3, 25, y + row_h - 4), radius=3, fill=chip_fill)
-                d.text((16.5, y + row_h / 2), "热", font=font(8), fill=chip_txt, anchor="mm")
+                d.text((16.5, y + row_h / 2), i18n.tr_chip("热"), font=font(8), fill=chip_txt, anchor="mm")
                 label_x = 30
-            d.text((label_x, y + row_h / 2), clip(face, item["label"], 240 - label_x + 10),
+            sub, sub_face, sub_w, label_w = item.get("sub"), font(9), 66, 240 - label_x + 10
+            if i18n.is_english():
+                # English subtitles are longer: give them the room the label leaves
+                sub_w = 110
+                sub_face = fit_font(9, False, sub or "", sub_w)
+                label_w = W - 9 - label_x - (
+                    int(min(sub_w, sub_face.getlength(tr(sub)))) + 6 if sub else 0)
+                face = fit_font(12, selected, item["label"], label_w, 10)
+            d.text((label_x, y + row_h / 2), clip(face, item["label"], label_w),
                    font=face, fill=color, anchor="lm")
-            if item.get("sub"):
-                d.text((W - 9, y + row_h / 2), clip(font(9), item["sub"], 66),
-                       font=font(9), fill=sub_color, anchor="rm")
+            if sub:
+                d.text((W - 9, y + row_h / 2), clip(sub_face, sub, sub_w),
+                       font=sub_face, fill=sub_color, anchor="rm")
 
         if len(self.items) > rows:
             track_top, track_bot = top + 2, top + rows * row_h - 5
@@ -5238,6 +5651,11 @@ class App:
             labels[2] = "发射" if (cur and cur.get("kind") == "single") else "打开"
             labels[3] = "改名"
             labels[4] = "删除"
+        elif self.screen == "learntypes":
+            labels[4] = "导入"
+        elif self.screen == "import":
+            cur = self.items[self.sel] if self.items and self.sel < len(self.items) else None
+            labels[2] = "导入" if (cur and cur.get("kind") == "import_file") else "打开"
         elif self.screen == "groups":
             # 从自学遥控器退回方案页后，8 的删除动作一直存在，底栏也必须同步。
             cur = self.items[self.sel] if self.items and self.sel < len(self.items) else None
@@ -5265,7 +5683,7 @@ class App:
             return "4/5 选类目 · 直接打字搜品牌/类目（如 tcl）"
         if self.screen == "brands":
             if self.query:
-                return "命中 %d 条 · 退格删字 · 8 清空" % len(self.items)
+                return tr("命中 %d 条 · 退格删字 · 8 清空") % len(self.items)
             return "直接按首字母筛选(如 hx/t) · 4/5 上下"
         if self.screen == "mylearned":
             if self._cur_learned():
@@ -5273,16 +5691,22 @@ class App:
             if len(getattr(self, "my_tabs", [])) > 1:
                 return "TAB/ZC 切分类 · 7 改名 · 8 删除 · ESC 返回"
             return "Enter 打开/发射 · 7 改名 · 8 删除 · ESC 返回"
+        if self.screen == "learntypes":
+            return "Enter 进入 · 8 导入 Flipper Zero .ir 文件"
+        if self.screen == "import":
+            if not self._import_count:
+                return "此目录没有 .ir 文件 · Enter 打开目录 · ESC 返回"
+            return "Z/C 翻页 · Enter 打开/导入 · ESC 返回"
         return "F/X 上下 · Enter 进入 · ESC 返回"
 
     def _remote_hint(self, pages, page):
         """右上只说明光标路径；直接红外键标注在各自格子里。"""
-        hint = "FXZC 移动 · Enter 选定"
+        hint = tr("FXZC 移动 · Enter 选定")
         if pages > 1:
-            hint = "%d/%d 页 · %s" % (page + 1, pages, hint)
+            hint = tr("%d/%d 页 · %s") % (page + 1, pages, hint)
         if (self.group and self.group.get("kind") != "learned"
                 and len(self.group["keysetids"]) > 1):
-            hint += " · TAB 换码"
+            hint += tr(" · TAB 换码")
         return hint
 
     def _remote_cell_label(self, name, slot=None):
@@ -5314,6 +5738,8 @@ class App:
     def _draw_remote(self, d):
         if getattr(self, "learned_remote", None):
             title = self.learned_remote
+            if getattr(self, "_learned_imported", False):
+                title = title.replace("自学·", "", 1)
         elif self.model:
             title = self.model["name"]
         elif self.brand:
@@ -5323,7 +5749,7 @@ class App:
         self._header(d, title, "%dkHz" % (self.freq // 1000))
 
         if self.job.running:
-            self._center_text(d, self.job.label + "…")
+            self._center_text(d, tr(self.job.label) + "…")
             self._footer(d, ["", "", "", "返回", ""])
             self._toast_bar(d)
             return
@@ -5340,17 +5766,21 @@ class App:
         if self.ac:
             info = "%s %s" % (getattr(self, "_ac_status", "目标"), self.ac.summary(self.ac_state))
         else:
-            info = "%d 键" % len(self.remote_keys_all)
-            info += " · R 续录" if self.learned_remote else " · R 补录"
+            info = tr("%d 键") % len(self.remote_keys_all)
+            info += tr(" · R 续录") if self.learned_remote else tr(" · R 补录")
         if (self.group and self.group.get("kind") != "learned"
                 and len(self.group["keysetids"]) > 1):
-            info += " · 码表 %d/%d" % (self.keyset_pos + 1, len(self.group["keysetids"]))
+            info += tr(" · 码表 %d/%d") % (self.keyset_pos + 1, len(self.group["keysetids"]))
         d.text((8, 25), info, font=font(9), fill=DIM, anchor="lm")
         if self.sending:
             d.text((W - 8, 25), "发送中…", font=font(9), fill=ACCENT, anchor="rm")
         else:
             right_hint = self._remote_hint(pages, page)
-            d.text((W - 8, 25), clip(font(9), right_hint, 150), font=font(9),
+            room = 150
+            if i18n.is_english():
+                room = W - 16 - 8 - int(font(9).getlength(tr(info)))
+            face = fit_font(9, False, right_hint, room)
+            d.text((W - 8, 25), clip(face, right_hint, room), font=face,
                    fill=DIM, anchor="rm")
 
         # 三列九宫格整体居中；每格与实体键盘 YUI/HJK/VBN 一一对应。
@@ -5376,9 +5806,9 @@ class App:
                                 outline=ACCENT if selected else "#243543")
             label = self._remote_cell_label(name, slot)
             color = SEL_TXT if selected else (FG if available else DIM)
-            d.text((x + cw / 2, y + ch / 2),
-                   clip(font(11, selected), label, cw - 6),
-                   font=font(11, selected), fill=color, anchor="mm")
+            face = fit_font(11, selected, label, cw - 6)
+            d.text((x + cw / 2, y + ch / 2), clip(face, label, cw - 6),
+                   font=face, fill=color, anchor="mm")
 
         footer_labels = AC_FOOTER if self.ac else [lbl for lbl, _k in self._remote_footer()]
         self._footer(d, footer_labels)
@@ -5456,7 +5886,7 @@ def shot_mode(outdir):
     app.last_frame.save(os.path.join(outdir, "04-groups.png"))
 
     if not app.groups:
-        print("该品牌无方案")
+        print(tr("该品牌无方案"))
         return 1
     app.sel = 0
     app.draw()
@@ -5471,7 +5901,7 @@ def shot_mode(outdir):
     app.draw()
     app.last_frame.save(os.path.join(outdir, "06-remote.png"))
     app.grid_sel = min(4, len(app.ir_keys) - 1)
-    app.toast = ("已发送 音量+ · 168 段", time.time() + 90, ACCENT)
+    app.toast = (tr("已发送 %s · %d 段") % ("音量+", 168), time.time() + 90, ACCENT)
     app.draw()
     app.last_frame.save(os.path.join(outdir, "07-remote-toast.png"))
     if len(app.ir_keys) > GRID_PER_PAGE:
@@ -5499,7 +5929,7 @@ def shot_mode(outdir):
                             app.poll_job()
                             app.draw()
                             app.last_frame.save(os.path.join(outdir, "09-ac.png"))
-    print("remote: %d 键 %dHz %s 前12=%s" % (
+    print(tr("remote: %d 键 %dHz %s 前12=%s") % (
         len(app.ir_keys), app.freq, app.model, app.ir_keys[:12]))
     print("saved:", outdir)
     return 0
@@ -5523,7 +5953,7 @@ def fbtest():
             start = (y + fb.yoff) * fb.stride + fb.xoff * n
             if bytes(fb.mem[start:start + W * n]) != raw[y * W * n:(y + 1) * W * n]:
                 bad.append(y)
-        print("逐行比对 %d 行:" % H, "PASS" if not bad else "FAIL %s" % bad[:6])
+        print(tr("逐行比对 %d 行:") % H, "PASS" if not bad else "FAIL %s" % bad[:6])
         return 0 if not bad else 1
     finally:
         fb.restore(backup)
@@ -5543,7 +5973,7 @@ def main(argv):
         kb = Keyboard()
         app = App(fb=fb, kb=kb)
     except Exception as exc:  # noqa: BLE001
-        sys.stderr.write("启动失败: %s\n" % exc)
+        sys.stderr.write(tr("启动失败: %s\n") % exc)
         if kb:
             kb.close()
         if fb:

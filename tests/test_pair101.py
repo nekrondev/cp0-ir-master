@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """配对只接受本轮成功发射后的反馈。所有红外收发均为模拟。"""
+import os as _os
+_os.environ.setdefault("CP0_IR_LANG", "zh")  # these tests assert the Chinese source strings
 import unittest
 from unittest import mock
 
