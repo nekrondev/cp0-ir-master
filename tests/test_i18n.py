@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Language detection, catalog completeness and an English pass over every screen."""
 import ast
+import json
 import os
 import re
 import sys
@@ -102,8 +103,69 @@ try:
     import irlearn
     import kkac
     HAVE_FONT = any(os.path.exists(p) for p, _ in remote.FONT_REG[:1])
+    HAVE_APP = True
+    KEYS_BY_NAME = {v: k for k, v in remote.KEYS.items()}
 except (ImportError, AttributeError):
-    HAVE_FONT = False
+    HAVE_FONT = HAVE_APP = False
+
+
+class LanguageSettingTest(unittest.TestCase):
+    """Saved Auto / 中文 / English choice."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(i18n.set_language, i18n.LANG)
+        env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": folder.name, "CP0_IR_LANG": "de_DE.UTF-8"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_apply(self):
+        self.assertEqual(i18n.apply("zh"), "zh")
+        self.assertEqual(i18n.apply("en"), "en")
+        with mock.patch.dict(os.environ, {"CP0_IR_LANG": "zh_CN.UTF-8"}):
+            self.assertEqual(i18n.apply("auto"), "zh")
+            self.assertEqual(i18n.choice_label("auto"), "自动（中文）")
+            self.assertEqual(i18n.apply("something else"), "zh")
+            self.assertEqual(i18n.apply(None), "zh")
+        self.assertEqual(i18n.apply("auto"), "en")
+        self.assertEqual(i18n.choice_label("auto"), "Auto (English)")
+        self.assertEqual((i18n.choice_label("zh"), i18n.choice_label("en")), ("中文", "English"))
+
+    @unittest.skipUnless(HAVE_APP, "needs Pillow and numpy")
+    def test_l_on_home_cycles_saves_and_restores(self):
+        i18n.set_language("en")                      # system: English (see CP0_IR_LANG above)
+        app = remote.App(fb=None, kb=None)
+        self.assertEqual(app.screen, "home")
+        seen = []
+        for _ in range(4):
+            app.on_key(KEYS_BY_NAME["L"], 1)
+            app.on_key(KEYS_BY_NAME["L"], 0)
+            seen.append((app.state["language"], i18n.LANG, app.toast[0]))
+            app.draw()
+        self.assertEqual(seen, [
+            ("zh", "zh", "语言：中文"),
+            ("en", "en", "Language: English"),
+            ("auto", "en", "Language: Auto (English)"),
+            ("zh", "zh", "语言：中文"),
+        ])
+        with open(remote.state_path(), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["language"], "zh")
+        # the next start uses the saved choice, whatever the system says
+        i18n.set_language("en")
+        remote.App(fb=None, kb=None)
+        self.assertEqual(i18n.LANG, "zh")
+        # held key repeats do not cycle
+        app.on_key(KEYS_BY_NAME["L"], 2)
+        self.assertEqual(app.state["language"], "zh")
+
+    @unittest.skipUnless(HAVE_APP, "needs Pillow and numpy")
+    def test_auto_and_unknown_values_leave_the_detected_language(self):
+        for saved in ("auto", "fr", 3):
+            remote.save_state({"saved": [], "recent": [], "language": saved})
+            i18n.set_language("zh")
+            remote.App(fb=None, kb=None)
+            self.assertEqual(i18n.LANG, "zh", saved)
 
 
 @unittest.skipUnless(HAVE_FONT, "needs Pillow and fonts-noto-cjk")
@@ -166,6 +228,9 @@ class ScreenTest(unittest.TestCase):
         wave = [9000, 4500] + [560, 560] * 33
         app = self.app()
         self.draw(app, "home")
+        app.toast_show(i18n.tr("语言：%s") % i18n.choice_label("auto"), remote.ACCENT, 2.0)
+        self.draw(app, "home-language")
+        app.toast = ("", 0.0, remote.FG)
         for flow in ("manual", "autotest", "automatch"):
             app.flow = flow
             app.go("types")

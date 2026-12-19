@@ -52,7 +52,7 @@ An all-in-one, framebuffer-native infrared remote and learner for **M5Stack Card
 - **Runtime**: `python3 (>= 3.11)`, `python3-pil`, `python3-numpy`, `luajit`, `v4l-utils`, `openssl`, `fonts-noto-cjk`. Runs as a regular non-root user (`video`/`input` groups).
 
 ```sh
-sudo dpkg -i cp0-ir-master_1.0.1+i18n4_arm64.deb
+sudo dpkg -i cp0-ir-master_1.0.1+i18n5_arm64.deb
 ```
 
 Exit IR Master before upgrading. Reopen it from APPLaunch and check for `v1.0.1` on the home screen.
@@ -77,7 +77,7 @@ On **IR Learning** (`7`), press `8` **Import** to open a file browser and pick a
 
 ### Language
 
-The UI follows the system locale: Chinese for any `zh_*` locale, English for everything else. It reads `LC_ALL`, `LC_MESSAGES`, `LANG` and `LANGUAGE`, then `/etc/default/locale` and `/etc/locale.conf` if the launcher passes no locale. Set `CP0_IR_LANG=en` or `CP0_IR_LANG=zh` to override. Saved remotes work in both languages. Translations live in `src/i18n_en.py`.
+Press `L` on the home screen to switch between **Auto**, **中文** and **English**. The choice is saved and applies immediately. With Auto, the UI follows the system locale: Chinese for any `zh_*` locale, English for everything else. It reads `LC_ALL`, `LC_MESSAGES`, `LANG` and `LANGUAGE`, then `/etc/default/locale` and `/etc/locale.conf` if the launcher passes no locale. Set `CP0_IR_LANG=en` or `CP0_IR_LANG=zh` to override. Saved remotes work in both languages. Translations live in `src/i18n_en.py`.
 
 ### Build & Offline Tests
 

@@ -106,7 +106,8 @@ MESSAGES = {
     "智能配对": "Smart Pairing", "无遥控器 · 逐键精筛": "No remote · test codes",
     "按键识码": "Key-ID Match", "有遥控器 · 找全套": "Has remote · find set",
     "红外学习": "IR Learning", "录单键 / 录整套": "One key / full remote",
-    "FXZC 切换 · Enter 进入 · 4~8 直达": "FXZC move · Enter open · 4-8 direct",
+    "FXZC 切换 · Enter 进入 · L 语言": "FXZC move · Enter open · L language",
+    "语言：%s": "Language: %s", "自动（%s）": "Auto (%s)",
 
     # ---------------------------------------------------------------- lists
     "智能配对 · 选类目": "Pairing · category",

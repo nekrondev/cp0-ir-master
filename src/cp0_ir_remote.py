@@ -1138,6 +1138,8 @@ class App:
         self.fb = fb
         self.kb = kb
         self.state = load_state()
+        if self.state.get("language") in ("zh", "en"):    # "auto": already detected at import
+            i18n.apply(self.state["language"])
         self.job = Job()
         self.running = True
         self.dirty = True
@@ -1915,9 +1917,23 @@ class App:
         elif name == "ENTER":
             if not repeat:
                 self._home_activate(self.home_sel)
+        elif name == "L":
+            if not repeat:
+                self._cycle_language()
         elif name == "ESC":
             if not repeat:
                 self.running = False
+
+    def _cycle_language(self):
+        """界面语言：自动（跟随系统）→ 中文 → English，保存后立即生效。"""
+        current = self.state.get("language")
+        current = current if current in i18n.CHOICES else "auto"
+        choice = i18n.CHOICES[(i18n.CHOICES.index(current) + 1) % len(i18n.CHOICES)]
+        self.state["language"] = choice
+        save_state(self.state)
+        i18n.apply(choice)
+        self.toast_show(tr("语言：%s") % i18n.choice_label(choice), ACCENT, 2.0)
+        self.dirty = True
 
     def open_brands(self, device):
         self.device = device
@@ -3304,7 +3320,7 @@ class App:
             d.text((x + 35, y + 33), clip(font(9), sub, cw - 40), font=font(9), fill=s_col, anchor="lm")
 
         if not self._toast_active():
-            d.text((8, 130), "FXZC 切换 · Enter 进入 · 4~8 直达", font=font(9), fill=DIM, anchor="lm")
+            d.text((8, 130), "FXZC 切换 · Enter 进入 · L 语言", font=font(9), fill=DIM, anchor="lm")
         self._footer(d, ["我的", "配对", "识码", "学习", "选类目"], active_slot=sel_idx)
         self._toast_bar(d)
 

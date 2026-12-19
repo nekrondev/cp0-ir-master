@@ -9,6 +9,7 @@ and are translated only when drawn. Saved remotes therefore survive a change
 of system language.
 
 Language choice, first match wins:
+  0. the choice saved in the app (中文 / English); "auto" goes on with 1.
   1. CP0_IR_LANG=zh|en (manual override)
   2. LC_ALL, LC_MESSAGES, LANG from the environment (plus LANGUAGE)
   3. /etc/default/locale, /etc/locale.conf (launcher started without a locale)
@@ -82,6 +83,25 @@ LANG = detect()
 def set_language(lang):
     global LANG
     LANG = "zh" if lang == "zh" else "en"
+
+
+# Saved setting: "auto" follows the system, "zh" and "en" are fixed
+CHOICES = ("auto", "zh", "en")
+
+
+def apply(choice):
+    """Use a saved choice; anything unknown counts as "auto". Returns the language now used."""
+    set_language(choice if choice in ("zh", "en") else detect())
+    return LANG
+
+
+def choice_label(choice):
+    """Name of a choice for the UI; the languages are named in their own language."""
+    if choice == "zh":
+        return "中文"
+    if choice == "en":
+        return "English"
+    return tr("自动（%s）") % ("中文" if LANG == "zh" else "English")
 
 
 def is_english():

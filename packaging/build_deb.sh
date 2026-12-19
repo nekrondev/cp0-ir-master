@@ -8,7 +8,7 @@ fi
 cd "$(dirname "$0")/.."
 
 PKG=cp0-ir-master
-VERSION=${VERSION:-1.0.1+i18n4}
+VERSION=${VERSION:-1.0.1+i18n5}
 ARCH=${ARCH:-arm64}
 # 不清空 build，保留旧包、源码归档和演示视频。
 mkdir -p build
