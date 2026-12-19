@@ -3519,14 +3519,22 @@ class App:
                 fl["progress"] = shown
                 self.dirty = True
 
+        fl["stop"] = stop_event
+        # 不把 stop_event 交给 Job：取消必须走 flipper_db.cancel，才能挡住已在发布的更新
         self.job.start("flip_install", "安装数据库",
-                       lambda: self._irdb().install(fl["source"], progress, stop_event),
-                       stop_event=stop_event)
+                       lambda: self._irdb().install(fl["source"], progress, stop_event))
+
+    def _flip_cancel_install(self):
+        stop = self.flip.pop("stop", None)
+        if stop is not None:
+            flipper_db.cancel(stop)
+        self.job.cancel()
 
     def _flip_start(self):
         """开始接收；从听码页带来的电源键波形直接算第一个键。"""
         fl = self.flip
         pending, fl["pending"] = fl.get("pending"), None
+        self._flip_refresh()                # 数据库可能刚更新：旧结果不能再导入
         if pending:
             self._flip_add(pending)
         fl["active_at"] = time.time()
@@ -3568,6 +3576,25 @@ class App:
             return
         self._flip_listen()
 
+    def _flip_refresh(self):
+        """用已录的键重新搜索当前数据库。"""
+        fl = self.flip
+        try:
+            results = self._irdb().search(fl["codes"]) if fl["codes"] else []
+        except Exception as exc:  # noqa: BLE001
+            self.toast_show(tr("数据库读取失败：%s") % str(exc)[:40], DANGER, 3.0)
+            results = []
+        self._flip_show(results)
+
+    def _flip_show(self, results):
+        fl = self.flip
+        top = results[0]["hits"] if results else 0
+        fl["left"] = sum(r["hits"] == top for r in results)
+        fl["results"] = [dict(r, label=flipper_db.label(r["path"]),
+                              type=flipper_ir.guess_category(r["path"], ())) for r in results[:60]]
+        fl["sel"] = fl["view"] = 0
+        self.dirty = True
+
     def _flip_add(self, timings, quiet=False):
         fl = self.flip
         code = flipper_db.signature(timings)
@@ -3586,21 +3613,17 @@ class App:
                 self.toast_show("数据库里没有这个键 · 换一个键试试", DIM, 2.0)
             return
         fl["codes"].append(code)
-        top = results[0]["hits"]
-        fl["left"] = sum(r["hits"] == top for r in results)
-        fl["results"] = [dict(r, label=flipper_db.label(r["path"]),
-                              type=flipper_ir.guess_category(r["path"], ())) for r in results[:60]]
-        fl["sel"] = fl["view"] = 0
-        self.dirty = True
+        self._flip_show(results)
 
     def _flip_import(self):
         fl = self.flip
         entry = fl["results"][fl["sel"]]
         self.job.cancel()
         try:
-            data = self._irdb().load(entry["path"])
+            data = self._irdb().load(entry["path"], entry["version"], fl["codes"])
         except Exception as exc:  # noqa: BLE001
             self._import_failed(exc)
+            self._flip_refresh()
             self._flip_listen()
             return
         if self._import_store(data):
@@ -3609,6 +3632,8 @@ class App:
             self._flip_listen()
 
     def _flip_leave(self):
+        if self.flip and self.flip.get("stop") is not None:
+            self._flip_cancel_install()
         self.job.cancel()
         fl, self.flip = self.flip or {}, None
         if fl.get("origin") == "match_next" and getattr(self, "match", None):
@@ -3626,7 +3651,8 @@ class App:
         stage = fl["stage"]
         if name in ("ESC", "7"):
             if stage == "install":
-                self._flip_setup()          # 取消安装；旧数据库保持原样
+                self._flip_cancel_install()     # 旧数据库保持原样
+                self._flip_setup()
             elif stage == "setup" and self._irdb().ready():
                 self._flip_start()          # 只是不更新，回到识别
             else:
@@ -4610,6 +4636,32 @@ class App:
         self.view = 0
         self.dirty = True
 
+    def _my_tab_layout(self):
+        """可见的类目 Tab：[(下标, x, 宽)]，以及左右是否还有更多；当前 Tab 一定可见。"""
+        tabs = getattr(self, "my_tabs", ["全部"])
+        cur = max(0, min(getattr(self, "my_tab", 0), len(tabs) - 1))
+        widths = [max(28, int(font(9, i == cur).getlength(tr(t))) + 10) for i, t in enumerate(tabs)]
+        left, right, gap = 6, W - 6, 4
+
+        def fits(first, last):
+            room = right - left - (8 if first > 0 else 0) - (8 if last < len(tabs) - 1 else 0)
+            return sum(widths[first:last + 1]) + gap * (last - first) <= room
+
+        first = 0
+        while first < cur and not fits(first, cur):
+            first += 1
+        last = cur
+        while last + 1 < len(tabs) and fits(first, last + 1):
+            last += 1
+        x = left + (8 if first > 0 else 0)
+        shown = []
+        for i in range(first, last + 1):
+            # 单个 Tab 本身超宽时截到可用宽度
+            w = min(widths[i], right - (8 if last < len(tabs) - 1 else 0) - x)
+            shown.append((i, x, w))
+            x += w + gap
+        return shown, first > 0, last < len(tabs) - 1
+
     def _my_switch_tab(self, delta):
         tabs = getattr(self, "my_tabs", ["全部"])
         if len(tabs) <= 1:
@@ -5530,18 +5582,18 @@ class App:
             rows, top = 5, 41
             tabs = getattr(self, "my_tabs", ["全部"])
             cur_tab = getattr(self, "my_tab", 0)
-            tx = 6
-            for ti, tname in enumerate(tabs):
-                tw = max(28, int(font(9, ti == cur_tab).getlength(tr(tname))) + 10)
-                if tx + tw > W - 6:
-                    break
+            shown, more_left, more_right = self._my_tab_layout()
+            for ti, tx, tw in shown:
                 active = (ti == cur_tab)
                 d.rounded_rectangle((tx, 23, tx + tw, 38), radius=3,
                                     fill=ACCENT if active else CARD,
                                     outline=ACCENT if active else CARD_BORDER)
-                d.text((tx + tw // 2, 30), tname, font=font(9, active),
+                d.text((tx + tw // 2, 30), tabs[ti], font=font(9, active),
                        fill=SEL_TXT if active else DIM, anchor="mm")
-                tx += tw + 4
+            if more_left:
+                d.text((3, 30), "‹", font=font(10, True), fill=DIM, anchor="lm")
+            if more_right:
+                d.text((W - 3, 30), "›", font=font(10, True), fill=DIM, anchor="rm")
         elif self.screen == "types":
             rows, top = 5, 41
             tq = getattr(self, "type_query", "")
@@ -5720,9 +5772,13 @@ class App:
             if slot is not None and 0 <= slot < len(GRID_SLOT_KEYS):
                 return "%s · %s" % (label, GRID_SLOT_KEYS[slot])
             return label
-        norm = str(name).strip().lower()
-        for _slot, (_pos, key, aliases) in REMOTE_LAYOUT.items():
-            if name in aliases or norm in {a.strip().lower() for a in aliases}:
+        for slot, (_pos, key, aliases) in REMOTE_LAYOUT.items():
+            # 只标在该快捷键真正发送的那个键上（例如同时有 Exit 和 Back 时只标 Back）；
+            # 没有这个键时标在网格的占位格上，与 arrange_remote_keys 一致
+            target = _find_key(self.remote_keys_all, aliases)
+            if target is None:
+                target = aliases[0] if slot.startswith("custom") else "返回" if slot == "back" else None
+            if name == target:
                 return "%s · %s" % (label, key)
         return label
 

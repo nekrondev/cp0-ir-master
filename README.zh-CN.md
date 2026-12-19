@@ -57,7 +57,7 @@
 ### 安装 `.deb` 包
 
 ```sh
-sudo dpkg -i cp0-ir-master_1.0.1+i18n3_arm64.deb
+sudo dpkg -i cp0-ir-master_1.0.1+i18n4_arm64.deb
 ```
 
 升级前请先退出 IR Master。升级完成后重新打开应用，首屏应显示 `v1.0.1`。
@@ -90,7 +90,7 @@ sudo dpkg -i cp0-ir-master_1.0.1+i18n3_arm64.deb
 git clone https://github.com/wl4s5n/cp0-ir-master.git
 cd cp0-ir-master
 bash packaging/build_deb.sh
-# -> build/cp0-ir-master_1.0.1+i18n3_arm64.deb
+# -> build/cp0-ir-master_1.0.1+i18n4_arm64.deb
 ```
 
 离线运行单元测试（无需连接真机）：

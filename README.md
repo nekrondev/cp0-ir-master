@@ -52,7 +52,7 @@ An all-in-one, framebuffer-native infrared remote and learner for **M5Stack Card
 - **Runtime**: `python3 (>= 3.11)`, `python3-pil`, `python3-numpy`, `luajit`, `v4l-utils`, `openssl`, `fonts-noto-cjk`. Runs as a regular non-root user (`video`/`input` groups).
 
 ```sh
-sudo dpkg -i cp0-ir-master_1.0.1+i18n3_arm64.deb
+sudo dpkg -i cp0-ir-master_1.0.1+i18n4_arm64.deb
 ```
 
 Exit IR Master before upgrading. Reopen it from APPLaunch and check for `v1.0.1` on the home screen.

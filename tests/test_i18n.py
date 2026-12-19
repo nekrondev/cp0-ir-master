@@ -225,6 +225,17 @@ class ScreenTest(unittest.TestCase):
                                                  (80, 2, app.groups[2], app.brand, app.groups)]})):
             app.match = dict(extra, stage=stage)
             self.draw(app, "match-%s-%d" % (stage, len(extra.get("cands", ()))))
+        if not irlearn.list_learned():
+            for t in ("电视", "空调", "风扇", "灯泡", "空气净化器", "热水器", "电饭煲", "投影仪", "单反"):
+                irlearn.import_remote("R " + t, t, [("power", 38000, wave, None)])
+        app.open_my_learned()
+        for cur in range(len(app.my_tabs)):
+            app.my_tab = cur
+            app._my_apply_tab()
+            self.draw(app, "mylearned-tab%d" % cur)
+            shown = [i for i, _x, _w in app._my_tab_layout()[0]]
+            if cur not in shown:
+                self.problems.append(("mylearned-tab%d" % cur, "tab hidden", app.my_tabs[cur]))
         app.flip = fl = {"stage": "setup", "results": [], "codes": [], "left": 0, "sel": 0, "view": 0}
         app.go("flipper")
         self.draw(app, "flip-setup")

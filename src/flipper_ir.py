@@ -9,6 +9,7 @@ from the public protocol descriptions.
 A waveform is a list of microseconds: mark, space, mark ... mark.
 """
 
+import math
 import os
 import re
 
@@ -220,9 +221,10 @@ def signal(record):
         wave = _fit(wave)
         if len(wave) < MIN_PULSES:
             raise ValueError("too short")
-        carrier = int(float(record.get("frequency") or 38000))
-        if not 10000 <= carrier <= 500000:
+        carrier = float(record.get("frequency") or 38000)
+        if not (math.isfinite(carrier) and 10000 <= carrier <= 500000):   # also 1e400, nan
             raise ValueError("carrier")
+        carrier = int(carrier)
         return carrier, wave, None
     raise ValueError("type")
 
@@ -311,22 +313,59 @@ def load(path):
         return parse(fh.read(), path)
 
 
-def parse(text, path):
-    """File content -> {"title", "type", "keys": [(name, carrier, wave, alternate)], "skipped"}."""
-    head = text[:300].lower()
-    if "filetype: ir" not in head:
-        raise ValueError(tr("不是 Flipper Zero 红外文件"))
-    keys, used, skipped = [], set(), 0
+_FILETYPE = re.compile(r"^\s*filetype\s*:(.*)$", re.I | re.M)
+
+
+def is_ir_file(text):
+    """Flipper "IR signals file" / "IR library file" and compatible ones such as "Bruce IR File"."""
+    head = _FILETYPE.search(text.lstrip("\ufeff")[:300])
+    return bool(head) and re.search(r"\bir\b", head.group(1), re.I) is not None
+
+
+def usable_signals(text, cache=None):
+    """(record, carrier, wave, alternate) of every signal that can be sent.
+
+    cache: optional dict reused across files for parsed signals.
+    """
     for record in _records(text):
-        if len(keys) >= MAX_KEYS:
-            skipped += 1
-            continue
-        try:
-            carrier, wave, alternate = signal(record)
-        except (KeyError, ValueError):
-            skipped += 1
-            continue
-        keys.append((_unique(key_name(record["name"]), used), carrier, wave, alternate))
+        key = None
+        if cache is not None and record.get("type", "").lower() == "parsed":
+            key = (record.get("protocol"), record.get("address"), record.get("command"))
+        if key is not None and key in cache:
+            result = cache[key]
+        else:
+            try:
+                result = signal(record)
+            except (KeyError, ValueError, ArithmeticError):
+                result = None
+            if key is not None:
+                cache[key] = result
+        if result is not None:
+            yield (record,) + tuple(result)
+
+
+def parse(text, path, keep=None):
+    """File content -> {"title", "type", "keys": [(name, carrier, wave, alternate)], "skipped"}.
+
+    Over MAX_KEYS signals, those for which keep(wave) is true are kept first;
+    the rest are filled up in file order.
+    """
+    if not is_ir_file(text):
+        raise ValueError(tr("不是 Flipper Zero 红外文件"))
+    total = sum(1 for _record in _records(text))
+    signals = list(usable_signals(text))
+    if len(signals) > MAX_KEYS:
+        wanted = [i for i, sig in enumerate(signals) if keep and keep(sig[2])][:MAX_KEYS]
+        chosen = set(wanted)
+        for i in range(len(signals)):
+            if len(chosen) >= MAX_KEYS:
+                break
+            chosen.add(i)
+        signals = [sig for i, sig in enumerate(signals) if i in chosen]
+    used = set()
+    keys = [(_unique(key_name(record["name"]), used), carrier, wave, alternate)
+            for record, carrier, wave, alternate in signals]
+    skipped = total - len(keys)
     if not keys:
         raise ValueError(tr("文件里没有可用的信号"))
     title = " ".join(os.path.splitext(os.path.basename(path))[0].replace("_", " ").split())

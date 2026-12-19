@@ -12,9 +12,10 @@ reduction.
 import glob
 import hashlib
 import os
+import shutil
 import sqlite3
 import tempfile
-import time
+import threading
 import urllib.request
 import zipfile
 
@@ -23,7 +24,7 @@ from i18n import tr
 
 URL = "https://github.com/Lucaslhm/Flipper-IRDB/archive/refs/heads/main.zip"
 ZIP_PATTERN = "Flipper-IRDB*.zip"
-SCHEMA = 1
+SCHEMA = 2
 FRAME_GAP = 7500        # longer than any header space, shorter than any pause
 MIN_FRAME = 9
 HEADER_TOLERANCE = 0.3
@@ -150,26 +151,73 @@ def _same_header(a, b):
     return abs(a - b) <= HEADER_TOLERANCE * max(a, b)
 
 
-# ---------------------------------------------------------------- database
+def matches(code, codes):
+    """Whether a signal signature equals one of the recorded ones."""
+    return code is not None and any(
+        code[0] == c[0] and _same_header(code[1], c[1]) and _same_header(code[2], c[2]) for c in codes)
+
+
+# Publishing a new version and cancelling an installation exclude each other:
+# once cancel() returns, that installation can no longer replace the database.
+_PUBLISH = threading.Lock()
+
+
+def cancel(stop):
+    with _PUBLISH:
+        stop.set()
+
 
 class Database:
+    """The collection and its index, one folder per version.
+
+    `current` names the live version. An installation fills a new folder and
+    then switches `current` atomically, so the ZIP and the index always belong
+    together and the previous pair stays in use until the new one is complete.
+    """
+
+    ZIP = "flipper-irdb.zip"
+    INDEX = "flipper-irdb.sqlite"
+
     def __init__(self, folder):
         self.folder = folder
-        self.zip_path = os.path.join(folder, "flipper-irdb.zip")
-        self.index_path = os.path.join(folder, "flipper-irdb.sqlite")
+        self.pointer = os.path.join(folder, "current")
 
     # -- state
+    def version(self):
+        """Name of the live version, or None."""
+        try:
+            with open(self.pointer, encoding="utf-8") as fh:
+                name = fh.read().strip()
+        except OSError:
+            return None
+        return name if name and os.sep not in name and not name.startswith(".") else None
+
+    def _paths(self, version):
+        base = os.path.join(self.folder, version)
+        return os.path.join(base, self.ZIP), os.path.join(base, self.INDEX)
+
+    @staticmethod
+    def _connect(index_path):
+        # read only: never create an empty index in place of a missing one
+        uri = "file:%s?mode=ro" % urllib.request.pathname2url(index_path)
+        return sqlite3.connect(uri, uri=True, factory=_Connection)
+
+    def _open(self, version=None):
+        version = version or self.version()
+        if version is None:
+            raise ValueError(tr("数据库未安装"))
+        return self._connect(self._paths(version)[1])
+
     def ready(self):
-        if not (os.path.exists(self.zip_path) and os.path.exists(self.index_path)):
+        version = self.version()
+        if version is None or not os.path.isfile(self._paths(version)[0]):
             return False
         try:
-            with self._open() as db:
-                return dict(db.execute("SELECT key, value FROM meta")).get("schema") == str(SCHEMA)
+            with self._open(version) as db:
+                schema = dict(db.execute("SELECT key, value FROM meta")).get("schema")
+                return schema == str(SCHEMA) and db.execute("SELECT count(*) FROM files").fetchone()[0] > 0
         except sqlite3.Error:
             return False
-
-    def _open(self):
-        return _Connection(self.index_path)
 
     def info(self):
         with self._open() as db:
@@ -187,24 +235,57 @@ class Database:
                 return hits[-1]
         return None
 
-    def install(self, source=None, progress=None, stop=None):
-        """Copy or download the collection and build the index; the old one stays until done."""
-        os.makedirs(self.folder, exist_ok=True)
-        for left in glob.glob(os.path.join(glob.escape(self.folder), ".irdb-*")):
-            if time.time() - os.path.getmtime(left) > 3600:     # power loss during an install
-                os.remove(left)
-        fd, tmp_zip = tempfile.mkstemp(prefix=".irdb-", suffix=".zip", dir=self.folder)
-        tmp_index = tmp_zip[:-4] + ".sqlite"
+    def _tidy(self, keep):
+        """Remove versions that are not live: replaced, cancelled or cut off by a power loss."""
         try:
-            with os.fdopen(fd, "wb") as out:
-                self._fetch(source, out, progress, stop)
-            self._build(tmp_zip, tmp_index, progress, stop)
-            os.replace(tmp_index, self.index_path)
-            os.replace(tmp_zip, self.zip_path)
-        finally:
-            for path in (tmp_zip, tmp_index):
-                if os.path.exists(path):
+            entries = os.listdir(self.folder)
+        except OSError:
+            return
+        for name in entries:
+            path = os.path.join(self.folder, name)
+            if name in keep or name == "current":
+                continue
+            if os.path.isdir(path):
+                shutil.rmtree(path, ignore_errors=True)
+            else:                                        # earlier layout and broken pointer files
+                try:
                     os.remove(path)
+                except OSError:
+                    pass
+
+    def install(self, source=None, progress=None, stop=None):
+        """Copy or download the collection, index it and make it the live version.
+
+        Raises Cancelled once cancel(stop) was called, before or during the
+        installation; the live version is then left as it was, as on any error.
+        """
+        stop = stop or threading.Event()
+        os.makedirs(self.folder, exist_ok=True)
+        old = self.version()
+        self._tidy({old})
+        version = os.path.basename(tempfile.mkdtemp(prefix="v", dir=self.folder))
+        zip_path, index_path = self._paths(version)
+        try:
+            with open(zip_path, "wb") as out:
+                self._fetch(source, out, progress, stop)
+            self._build(zip_path, index_path, progress, stop)
+            with _PUBLISH:
+                if stop.is_set():
+                    raise Cancelled()
+                fd, tmp = tempfile.mkstemp(prefix=".current-", dir=self.folder)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        fh.write(version)
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                    os.replace(tmp, self.pointer)
+                finally:
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
+        except BaseException:
+            shutil.rmtree(os.path.join(self.folder, version), ignore_errors=True)
+            raise
+        self._tidy({version})
 
     @staticmethod
     def _fetch(source, out, progress, stop):
@@ -216,7 +297,7 @@ class Database:
         done = 0
         with stream:
             while True:
-                if stop is not None and stop.is_set():
+                if stop.is_set():
                     raise Cancelled()
                 block = stream.read(256 * 1024)
                 if not block:
@@ -228,7 +309,7 @@ class Database:
 
     @staticmethod
     def _build(zip_path, index_path, progress, stop):
-        with zipfile.ZipFile(zip_path) as archive, _Connection(index_path) as db:
+        with zipfile.ZipFile(zip_path) as archive, sqlite3.connect(index_path, factory=_Connection) as db:
             db.executescript("""
                 PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;
                 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
@@ -237,27 +318,29 @@ class Database:
                                      PRIMARY KEY(code, file, mark, space)) WITHOUT ROWID;
             """)
             names = sorted(n for n in archive.namelist() if n.lower().endswith(".ir"))
-            if not names:
-                raise ValueError(tr("压缩包里没有 .ir 文件"))
             rows, cache = [], {}
             for number, name in enumerate(names, 1):
-                if stop is not None and stop.is_set():
+                if stop.is_set():
                     raise Cancelled()
-                if archive.getinfo(name).file_size > flipper_ir.MAX_BYTES:
-                    continue
-                codes = set()
-                text = archive.read(name).decode("utf-8", "replace")
-                for record in flipper_ir._records(text):
-                    code = _record_signature(record, cache)
-                    if code:
-                        codes.add(code)
-                if codes:
-                    content = hashlib.blake2b(repr(sorted(c[0] for c in codes)).encode(), digest_size=8)
-                    db.execute("INSERT INTO files VALUES(?,?,?,?)", (
-                        number, name, len(codes), int.from_bytes(content.digest(), "little", signed=True)))
-                    rows += [(c, number, m, s) for c, m, s in codes]
                 if progress and number % 25 == 0:
                     progress("index", 100.0 * number / len(names))
+                if archive.getinfo(name).file_size > flipper_ir.MAX_BYTES:
+                    continue
+                text = archive.read(name).decode("utf-8", "replace")
+                if not flipper_ir.is_ir_file(text):
+                    continue
+                # exactly the signals the import accepts
+                signals = list(flipper_ir.usable_signals(text, cache))
+                codes = {signature(sig[2]) for sig in signals} - {None}
+                if not codes:
+                    continue
+                content = hashlib.blake2b(repr(sorted(codes)).encode(), digest_size=8)
+                db.execute("INSERT INTO files VALUES(?,?,?,?)", (
+                    number, name, min(len(signals), flipper_ir.MAX_KEYS),
+                    int.from_bytes(content.digest(), "little", signed=True)))
+                rows += [(c, number, m, s) for c, m, s in codes]
+            if not rows:
+                raise ValueError(tr("压缩包里没有可用的遥控器"))
             rows.sort()
             db.executemany("INSERT INTO signals VALUES(?,?,?,?)", rows)
             db.execute("INSERT INTO meta VALUES('schema',?)", (str(SCHEMA),))
@@ -267,11 +350,12 @@ class Database:
     def search(self, codes):
         """Remotes containing the recorded signals, best first.
 
-        codes: signature() results. Returns [{"path", "hits", "keys"}]; remotes
-        with identical content are listed once.
+        codes: signature() results. Returns [{"path", "hits", "keys", "version"}];
+        keys is what an import keeps. Remotes with identical content are listed once.
         """
+        version = self.version()
         hits, files = {}, {}
-        with self._open() as db:
+        with self._open(version) as db:
             for n, (code, mark, space) in enumerate(codes):
                 for row in db.execute(
                         "SELECT s.mark, s.space, f.id, f.path, f.keys, f.content FROM signals s "
@@ -285,12 +369,18 @@ class Database:
             # converted duplicates last, then the more complete remote first
             rank = (-len(found), "/_Converted_/" in path, -keys, path)
             if content not in best or rank < best[content][0]:
-                best[content] = (rank, {"path": path, "hits": len(found), "keys": keys})
+                best[content] = (rank, {"path": path, "hits": len(found), "keys": keys, "version": version})
         return [entry for _rank, entry in sorted(best.values(), key=lambda item: item[0])]
 
-    def load(self, path):
-        with zipfile.ZipFile(self.zip_path) as archive:
-            data = flipper_ir.parse(archive.read(path).decode("utf-8", "replace"), path)
+    def load(self, path, version, codes=()):
+        """Import data of a search result; keys matching codes are kept within the key limit."""
+        if version != self.version():
+            raise ValueError(tr("数据库已更新 · 请重新识别"))
+        with zipfile.ZipFile(self._paths(version)[0]) as archive:
+            if archive.getinfo(path).file_size > flipper_ir.MAX_BYTES:
+                raise ValueError(tr("文件太大"))
+            text = archive.read(path).decode("utf-8", "replace")
+        data = flipper_ir.parse(text, path, keep=lambda wave: matches(signature(wave), codes))
         data["title"] = label(path)[:32].strip() or data["title"]
         return data
 
@@ -298,17 +388,3 @@ class Database:
 class _Connection(sqlite3.Connection):
     def __exit__(self, *exc):
         self.close()
-
-
-def _record_signature(record, cache):
-    parsed = record.get("type", "").lower() == "parsed"
-    key = (record.get("protocol"), record.get("address"), record.get("command")) if parsed else None
-    if parsed and key in cache:
-        return cache[key]
-    try:
-        code = signature(flipper_ir.signal(record)[1])
-    except (KeyError, ValueError):
-        code = None
-    if parsed:
-        cache[key] = code
-    return code
