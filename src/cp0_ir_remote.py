@@ -464,6 +464,9 @@ def is_state_table(data):
 GRID_COLS, GRID_ROWS = 3, 3
 GRID_PER_PAGE = GRID_COLS * GRID_ROWS
 GRID_SLOT_KEYS = ("Y", "U", "I", "H", "J", "K", "V", "B", "N")
+# 可滚动列表里选中行放大：行高与标题字号（其余行保持原样）
+ZOOM_ROW_H = 26
+ZOOM_FONT = 16
 
 # 两套彼此独立的操作：F/X/Z/C + Enter 移动并选定；YUI/HJK/VBN 直接发红外。
 CURSOR_MOVES = {
@@ -692,6 +695,26 @@ def arrange_remote_keys(names, category=None, footer_slots=None):
     ))
     slots.extend(extras)                      # 第二页起只放扩展功能
     return slots
+
+
+def zoom_rows(count, sel, top, bottom, row_h, big_h):
+    """可滚动列表的行布局：选中行放大到 big_h 并尽量居中，其余行保持 row_h。
+
+    返回 [(下标, y, 行高)]，自上而下、不超过 bottom。
+    """
+    if count <= 0:
+        return []
+    sel = max(0, min(sel, count - 1))
+    room = max(0, (bottom - top - big_h) // row_h)       # 放得下几行普通行
+    after = count - 1 - sel
+    above = min(sel, max(room // 2, room - after))
+    below = min(after, room - above)
+    rows, y = [], top
+    for pos in range(sel - above, sel + below + 1):
+        h = big_h if pos == sel else row_h
+        rows.append((pos, y, h))
+        y += h
+    return rows
 
 
 def default_grid_selection(keys, mode="dpad"):
@@ -3737,22 +3760,25 @@ class App:
                     d.text((8, 130), "R 更新数据库 · ESC 返回", font=font(9), fill=DIM, anchor="lm")
             self._footer(d, ["重听" if stage == "paused" else "", "", "", "返回", ""])
         else:
-            for n, entry in enumerate(results[fl["view"]:fl["view"] + 5]):
-                y, selected = 24 + n * 20, fl["view"] + n == fl["sel"]
+            for pos, y, h in zoom_rows(len(results), fl["sel"], 24, 126, 20, ZOOM_ROW_H + 2):
+                entry, selected = results[pos], pos == fl["sel"]
                 full = entry["hits"] == heard
+                mid, chip_w, chip_h = y + (h - 2) / 2, (32 if selected else 26), (17 if selected else 14)
                 if selected:
-                    d.rounded_rectangle((4, y, W - 4, y + 18), radius=3, fill=ACCENT)
-                d.rounded_rectangle((8, y + 2, 34, y + 16), radius=3,
+                    d.rounded_rectangle((4, y, W - 4, y + h - 2), radius=4, fill=ACCENT)
+                d.rounded_rectangle((8, mid - chip_h / 2, 8 + chip_w, mid + chip_h / 2), radius=3,
                                     fill=SEL_TXT if selected else (GREEN_BG if full else CARD))
-                d.text((21, y + 9), "%d/%d" % (entry["hits"], heard), font=font(8, True),
+                d.text((8 + chip_w / 2, mid), "%d/%d" % (entry["hits"], heard), font=font(9 if selected else 8, True),
                        fill=ACCENT if selected else (GREEN if full else DIM), anchor="mm")
                 sub = tr("%d 键") % entry["keys"]
                 if entry["type"] != "自定义":
                     sub = "%s · %s" % (tr(entry["type"]), sub)
-                room = W - 10 - int(font(8).getlength(sub)) - 8 - 40
-                d.text((W - 10, y + 9), sub, font=font(8), fill="#5a4433" if selected else DIM, anchor="rm")
-                face = font(11, selected)
-                d.text((40, y + 9), clip(face, entry["label"], room), font=face,
+                sub_face = font(9 if selected else 8)
+                label_x = 14 + chip_w
+                room = W - 10 - int(sub_face.getlength(sub)) - 8 - label_x
+                d.text((W - 10, mid), sub, font=sub_face, fill="#5a4433" if selected else DIM, anchor="rm")
+                face = fit_font(ZOOM_FONT - 1, True, entry["label"], room, 11) if selected else font(11)
+                d.text((label_x, mid), clip(face, entry["label"], room), font=face,
                        fill=SEL_TXT if selected else FG, anchor="lm")
             if not self._toast_active():
                 d.text((8, 130), "已停止接收 · 空格继续" if stage == "paused"
@@ -4177,40 +4203,36 @@ class App:
             rems = ql.get("remotes") or []
             sel = ql.get("rem_sel", 0)
             self._header(d, "选要补录的遥控器", "%d/%d" % (sel + 1, max(1, len(rems))), ACCENT)
-            rows = 5
-            view = max(0, min(sel - 2, max(0, len(rems) - rows)))
-            for i, rem in enumerate(rems[view:view + rows]):
-                pos = view + i
-                y = 26 + i * 20
-                active = (pos == sel)
-                d.rounded_rectangle((6, y, W - 6, y + 18), radius=3,
+            for pos, y, h in zoom_rows(len(rems), sel, 26, 126, 20, ZOOM_ROW_H + 2):
+                rem, active = rems[pos], pos == sel
+                mid = y + (h - 2) / 2
+                d.rounded_rectangle((6, y, W - 6, y + h - 2), radius=4 if active else 3,
                                     fill=ACCENT if active else CARD)
-                d.text((12, y + 9), clip(font(11, active), rem["label"], 210),
-                       font=font(11, active), fill=SEL_TXT if active else FG, anchor="lm")
-                d.text((W - 12, y + 9), rem["sub"], font=font(9),
+                face = fit_font(ZOOM_FONT - 1, True, rem["label"], 210, 11) if active else font(11)
+                d.text((12, mid), clip(face, rem["label"], 210),
+                       font=face, fill=SEL_TXT if active else FG, anchor="lm")
+                d.text((W - 12, mid), rem["sub"], font=font(10 if active else 9),
                        fill="#4a3020" if active else DIM, anchor="rm")
             self._footer(d, ["上", "下", "选定", "返回", ""])
         elif stage == "pick_key":
             keys = ql.get("keys") or []
             sel = ql.get("key_sel", 0)
             self._header(d, "选要替换/补录的键", "%d/%d" % (sel + 1, max(1, len(keys))), ACCENT)
-            rows = 5
-            view = max(0, min(sel - 2, max(0, len(keys) - rows)))
             replaced = ql.get("overridden", ())
-            for i, (raw, kdisp) in enumerate(keys[view:view + rows]):
-                pos = view + i
-                y = 26 + i * 20
-                active = (pos == sel)
-                d.rounded_rectangle((6, y, W - 6, y + 18), radius=3,
+            for pos, y, h in zoom_rows(len(keys), sel, 26, 126, 20, ZOOM_ROW_H + 2):
+                (raw, kdisp), active = keys[pos], pos == sel
+                mid = y + (h - 2) / 2
+                d.rounded_rectangle((6, y, W - 6, y + h - 2), radius=4 if active else 3,
                                     fill=ACCENT if active else CARD)
                 slot = ql.get("slots", {}).get(raw)
                 label = ("%s · " % slot if slot else "") + kdisp
                 if str(raw) != kdisp:
                     label += "  " + str(raw)
-                d.text((12, y + 9), clip(font(11, active), label, 244), font=font(11, active),
+                face = fit_font(ZOOM_FONT - 1, True, label, 244, 11) if active else font(11)
+                d.text((12, mid), clip(face, label, 244), font=face,
                        fill=SEL_TXT if active else FG, anchor="lm")
                 if raw in replaced:
-                    d.text((W - 12, y + 9), "已补录", font=font(9),
+                    d.text((W - 12, mid), "已补录", font=font(10 if active else 9),
                            fill=SEL_TXT if active else GREEN, anchor="rm")
             restore = direct and keys and keys[sel][0] in replaced
             self._footer(d, ["上", "下", "录制" if direct else "写入", "返回", "还原" if restore else ""])
@@ -5366,17 +5388,13 @@ class App:
             self._center_text(d, "按 4 重听，或返回改用自动试码/学习", DIM, y=76)
             self._footer(d, ["重听", "", "", "", "返回"])
         else:
-            top = 26
-            row_h = 20
-            rows = 5
             sel = mt.get("sel") or 0
-            view = max(0, min(mt.get("view") or 0, max(0, len(cands) - rows)))
-            for n, entry in enumerate(cands[view:view + rows]):
-                pos = view + n
-                y = top + n * row_h
-                if pos == sel:
+            for pos, y, row_h in zoom_rows(len(cands), sel, 26, 126, 20, ZOOM_ROW_H + 2):
+                entry = cands[pos]
+                big = pos == sel
+                if big:
                     d.rounded_rectangle((4, y, W - 4, y + row_h - 2),
-                                        radius=3, fill=ACCENT)
+                                        radius=4, fill=ACCENT)
                     fill = SEL_TXT
                 else:
                     fill = FG
@@ -5389,11 +5407,12 @@ class App:
                     g = self.groups[idx]
                     label = tr("方案 %d") % (idx + 1)
                 sub = "状态型" if g.get("kind") == "state" else tr("%d 码") % len(g["keysetids"])
-                d.text((10, y + row_h // 2 - 1), clip(font(11, True), label, 180),
-                       font=font(11, True), fill=fill, anchor="lm")
+                face = fit_font(ZOOM_FONT - 1, True, label, 180, 11) if big else font(11, True)
+                d.text((10, y + row_h // 2 - 1), clip(face, label, 180),
+                       font=face, fill=fill, anchor="lm")
                 d.text((W - 10, y + row_h // 2 - 1), "%d%%" % score,
-                       font=font(10), fill=fill, anchor="rm")
-                d.text((W - 52, y + row_h // 2 - 1), sub, font=font(8),
+                       font=font(12 if big else 10, big), fill=fill, anchor="rm")
+                d.text((W - 52, y + row_h // 2 - 1), sub, font=font(9 if big else 8),
                        fill=fill, anchor="rm")
             self._footer(d, ["重听", "", "装载", "", "返回"])
         self._toast_bar(d)
@@ -5640,19 +5659,19 @@ class App:
             return
 
         row_h = 17
-        for idx in range(rows):
-            pos = self.view + idx
-            if pos >= len(self.items):
-                break
+        layout = zoom_rows(len(self.items), self.sel, top, top + rows * row_h, row_h, ZOOM_ROW_H)
+        right = W - 6 if len(self.items) > len(layout) else W - 4     # 留出滚动条
+        for pos, y, h in layout:
             item = self.items[pos]
-            y = top + idx * row_h
             selected = pos == self.sel
+            mid = y + h / 2
+            size, chip_w, chip_size = (ZOOM_FONT, 32, 9) if selected else (12, 26, 8)
             if selected:
-                d.rounded_rectangle((4, y, W - 4, y + row_h - 1), radius=3, fill=ACCENT)
+                d.rounded_rectangle((4, y, right, y + h - 1), radius=4, fill=ACCENT)
                 color, sub_color = SEL_TXT, "#5a4433"
             else:
                 color, sub_color = FG, DIM
-            face = font(12, selected)
+            face = font(size, selected)
             label_x = 10
             if item.get("tag"):
                 tag = item["tag"]
@@ -5668,36 +5687,47 @@ class App:
                     chip_fill, chip_txt = "#2e2212", "#ffb454"
                 else:
                     chip_fill, chip_txt = GREEN_BG, GREEN
-                d.rounded_rectangle((8, y + 2, 34, y + row_h - 3), radius=3, fill=chip_fill)
-                d.text((21, y + row_h / 2), i18n.tr_chip(tag), font=font(8, True), fill=chip_txt, anchor="mm")
-                label_x = 40
+                chip_h = 13 if not selected else 17
+                d.rounded_rectangle((8, mid - chip_h / 2, 8 + chip_w, mid + chip_h / 2), radius=3, fill=chip_fill)
+                d.text((8 + chip_w / 2, mid), i18n.tr_chip(tag), font=font(chip_size, True),
+                       fill=chip_txt, anchor="mm")
+                label_x = 14 + chip_w
             elif item.get("hot"):
                 # 「热」小标：置顶的热门品牌，选中行用深底反白保证对比度
                 chip_fill = SEL_TXT if selected else "#2a1d14"
                 chip_txt = ACCENT if selected else "#ff9a6a"
-                d.rounded_rectangle((8, y + 3, 25, y + row_h - 4), radius=3, fill=chip_fill)
-                d.text((16.5, y + row_h / 2), i18n.tr_chip("热"), font=font(8), fill=chip_txt, anchor="mm")
-                label_x = 30
-            sub, sub_face, sub_w, label_w = item.get("sub"), font(9), 66, 240 - label_x + 10
+                hot_w = 21 if selected else 17
+                d.rounded_rectangle((8, mid - hot_w / 2 + 2, 8 + hot_w, mid + hot_w / 2 - 2), radius=3,
+                                    fill=chip_fill)
+                d.text((8 + hot_w / 2, mid), i18n.tr_chip("热"), font=font(chip_size), fill=chip_txt, anchor="mm")
+                label_x = 13 + hot_w
+            sub_size = 9                        # 只放大标题，副标题保持原样不被截断
+            sub, sub_face, sub_w, label_w = item.get("sub"), font(sub_size), 66, 240 - label_x + 10
             if i18n.is_english():
                 # English subtitles are longer: give them the room the label leaves
                 sub_w = 110
-                sub_face = fit_font(9, False, sub or "", sub_w)
+                sub_face = fit_font(sub_size, False, sub or "", sub_w)
                 label_w = W - 9 - label_x - (
                     int(min(sub_w, sub_face.getlength(tr(sub)))) + 6 if sub else 0)
-                face = fit_font(12, selected, item["label"], label_w, 10)
-            d.text((label_x, y + row_h / 2), clip(face, item["label"], label_w),
+                face = fit_font(size, selected, item["label"], label_w, 10)
+            elif selected:
+                # 放大的标题优先：副标题按需缩小，标题还放不下再逐级缩小
+                label_w = W - 9 - label_x - (int(min(sub_w, sub_face.getlength(tr(sub)))) + 6 if sub else 0)
+                face = fit_font(size, True, item["label"], label_w, 10)
+            d.text((label_x, mid), clip(face, item["label"], label_w),
                    font=face, fill=color, anchor="lm")
             if sub:
-                d.text((W - 9, y + row_h / 2), clip(sub_face, sub, sub_w),
+                d.text((W - 9, mid), clip(sub_face, sub, sub_w),
                        font=sub_face, fill=sub_color, anchor="rm")
 
-        if len(self.items) > rows:
+        shown = len(layout)
+        if len(self.items) > shown:
+            first = layout[0][0]
             track_top, track_bot = top + 2, top + rows * row_h - 5
             d.rectangle((W - 3, track_top, W - 1, track_bot), fill="#1a2530")
             span = track_bot - track_top
-            bar = max(6, int(span * rows / len(self.items)))
-            offset = int((span - bar) * self.view / max(1, len(self.items) - rows))
+            bar = max(6, int(span * shown / len(self.items)))
+            offset = int((span - bar) * first / max(1, len(self.items) - shown))
             d.rectangle((W - 3, track_top + offset, W - 1, track_top + offset + bar),
                         fill=ACCENT)
 
